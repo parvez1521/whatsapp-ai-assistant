@@ -10,7 +10,7 @@ const envSchema = z.object({
   NEXTAUTH_SECRET: z.string().min(16).default("development-only-secret-change-me"),
   CLOUDFLARE_ACCOUNT_ID: z.string().optional().default(""),
   CLOUDFLARE_API_TOKEN: z.string().optional().default(""),
-  CLOUDFLARE_AI_TEXT_MODEL: z.string().regex(/^@cf\/[a-z0-9-]+\/[a-z0-9.-]+$/i).default("@cf/zai-org/glm-4.7-flash"),
+  CLOUDFLARE_AI_TEXT_MODEL: z.string().regex(/^@cf\/[a-z0-9-]+\/[a-z0-9.-]+$/i).default("@cf/meta/llama-3.1-8b-instruct-fast"),
   CLOUDFLARE_AI_EMBEDDING_MODEL: z.string().optional().default(""),
   CLOUDFLARE_AI_GLOBAL_DAILY_REQUEST_CAP: z.coerce.number().int().positive().default(1000),
   CLOUDFLARE_AI_ORG_DAILY_REQUEST_CAP: z.coerce.number().int().positive().default(50),

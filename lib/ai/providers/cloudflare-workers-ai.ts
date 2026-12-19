@@ -4,7 +4,7 @@ import type { AIProvider, AIProviderInput, AIProviderResult } from "@/lib/ai/pro
 
 type CloudflareResponse = {
   success?: boolean;
-  result?: { response?: unknown; usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown; neurons?: unknown } };
+  result?: { response?: unknown; choices?: Array<{ message?: { content?: unknown } }>; usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; total_tokens?: unknown; neurons?: unknown } };
   errors?: Array<{ code?: unknown }>;
 };
 
@@ -75,8 +75,9 @@ export class CloudflareWorkersAIProvider implements AIProvider {
     const payload = await response.json().catch(() => null) as CloudflareResponse | null;
     if (!response.ok || payload?.success === false) throw mapProviderError(response.status, payload);
     if (!payload) throw new AIProviderError("cloudflare_malformed_response");
-    const responseText = payload?.result?.response;
-    if (typeof responseText !== "string" || !responseText.trim()) throw new AIProviderError("cloudflare_malformed_response");
+    const rawResponse = payload?.result?.response ?? payload?.result?.choices?.[0]?.message?.content;
+    const responseText = typeof rawResponse === "string" ? rawResponse : rawResponse && typeof rawResponse === "object" ? JSON.stringify(rawResponse) : "";
+    if (!responseText.trim()) throw new AIProviderError("cloudflare_malformed_response");
     return {
       responseText,
       promptTokens: tokenCount(payload.result?.usage?.prompt_tokens),
