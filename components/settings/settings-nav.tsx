@@ -7,9 +7,17 @@ import { cn } from "@/lib/utils";
 
 const items = [
   { href: "/settings/business", label: "Business" },
+  { href: "/settings/holidays", label: "Holidays" },
+  { href: "/settings/booking", label: "Booking" },
   { href: "/settings/bot", label: "Bot" },
   { href: "/settings/whatsapp", label: "WhatsApp" },
+  { href: "/settings/templates", label: "Templates" },
   { href: "/settings/faq", label: "FAQ" },
+  { href: "/settings/knowledge", label: "Knowledge" },
+  { href: "/settings/playground", label: "Test bot" },
+  { href: "/settings/ai-usage", label: "AI usage" },
+  { href: "/settings/organization", label: "Organization" },
+  { href: "/settings/team", label: "Team" },
 ];
 
 export function SettingsNav() {

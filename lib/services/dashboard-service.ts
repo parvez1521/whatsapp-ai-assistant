@@ -1,18 +1,20 @@
 import type { BookingRequestListItem, ConversationListItem, DashboardSummary, LeadListItem } from "@/types/domain";
-import { prisma } from "@/lib/db";
+import type { DatabaseTransaction } from "@/lib/database/client";
+import type { TenantContext } from "@/lib/database/tenant-authorization";
 
-export async function getDashboardSummary(businessId: string): Promise<DashboardSummary> {
+export async function getDashboardSummary(tx: DatabaseTransaction, context: TenantContext): Promise<DashboardSummary> {
+  const businessId = context.businessId;
   const [totalConversations, leadsCaptured, bookingRequests, unansweredMessages] = await Promise.all([
-    prisma.conversation.count({
+    tx.conversation.count({
       where: { businessId },
     }),
-    prisma.lead.count({
+    tx.lead.count({
       where: { businessId },
     }),
-    prisma.bookingRequest.count({
+    tx.bookingRequest.count({
       where: { businessId },
     }),
-    prisma.conversation.count({
+    tx.conversation.count({
       where: {
         businessId,
         OR: [{ status: "NEEDS_HUMAN" }, { unansweredCount: { gt: 0 } }],
@@ -29,14 +31,19 @@ export async function getDashboardSummary(businessId: string): Promise<Dashboard
 }
 
 export async function listConversations(
-  businessId: string,
+  tx: DatabaseTransaction,
+  context: TenantContext,
   take = 12,
+  assignedToUserId?: string,
+  tagId?: string,
 ): Promise<ConversationListItem[]> {
-  const conversations = await prisma.conversation.findMany({
-    where: { businessId },
+  const conversations = await tx.conversation.findMany({
+    where: { businessId: context.businessId, ...(assignedToUserId ? { assignedToUserId } : {}), ...(tagId ? { contact: { is: { tagAssignments: { some: { businessId: context.businessId, tagId } } } } } : {}) },
     orderBy: { lastMessageAt: "desc" },
     take,
     include: {
+      whatsappChannel: { select: { displayPhoneNumber: true, phoneNumberId: true } },
+      contact: { select: { tagAssignments: { where: { businessId: context.businessId }, select: { tag: { select: { id: true, name: true, color: true } } } } } },
       messages: {
         orderBy: { createdAt: "desc" },
         take: 1,
@@ -48,16 +55,19 @@ export async function listConversations(
     id: conversation.id,
     customerName: conversation.customerName,
     customerPhone: conversation.customerPhone,
+    assignedToUserId: conversation.assignedToUserId,
     status: conversation.status,
     unansweredCount: conversation.unansweredCount,
     lastMessageAt: conversation.lastMessageAt,
     lastMessagePreview: conversation.messages[0]?.content ?? "No messages yet.",
+    channelPhoneNumber: conversation.whatsappChannel?.displayPhoneNumber ?? conversation.whatsappChannel?.phoneNumberId ?? null,
+    tags: conversation.contact?.tagAssignments.map((assignment) => assignment.tag) ?? [],
   }));
 }
 
-export async function listLeads(businessId: string, take = 25): Promise<LeadListItem[]> {
-  return prisma.lead.findMany({
-    where: { businessId },
+export async function listLeads(tx: DatabaseTransaction, context: TenantContext, take = 25): Promise<LeadListItem[]> {
+  return tx.lead.findMany({
+    where: { businessId: context.businessId },
     orderBy: { createdAt: "desc" },
     take,
     select: {
@@ -73,11 +83,12 @@ export async function listLeads(businessId: string, take = 25): Promise<LeadList
 }
 
 export async function listBookingRequests(
-  businessId: string,
+  tx: DatabaseTransaction,
+  context: TenantContext,
   take = 25,
 ): Promise<BookingRequestListItem[]> {
-  return prisma.bookingRequest.findMany({
-    where: { businessId },
+  return tx.bookingRequest.findMany({
+    where: { businessId: context.businessId },
     orderBy: { createdAt: "desc" },
     take,
     select: {
@@ -87,6 +98,8 @@ export async function listBookingRequests(
       serviceRequested: true,
       preferredDateText: true,
       preferredTimeText: true,
+      requestedSlotStartAt: true,
+      requestedSlotEndAt: true,
       status: true,
       notes: true,
       createdAt: true,

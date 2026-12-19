@@ -1,33 +1,19 @@
-import { parseJsonBody } from "@/lib/http/request";
 import { jsonError, jsonOk } from "@/lib/http/response";
-import { getBusinessWorkspace, updateWhatsAppConfig } from "@/lib/services/business-service";
-import { requireApiSession } from "@/lib/tenant/api";
-import { whatsappConfigSchema } from "@/lib/validation/business";
+import { withApiTenantContext } from "@/lib/tenant/api";
+import { parseJsonBody } from "@/lib/http/request";
+import { getConnectChannelId, listWhatsAppChannels, persistConnectedChannel, toPublicWhatsAppChannel, verifyWhatsAppCredentials, WhatsAppChannelError } from "@/lib/whatsapp/channel-service";
+import { connectWhatsAppChannelSchema } from "@/lib/validation/whatsapp-channel";
 
 export async function GET() {
-  const session = await requireApiSession();
-
-  if (!session) {
-    return jsonError("Unauthorized.", 401);
-  }
-
-  const business = await getBusinessWorkspace(session.user.businessId);
-  return jsonOk({
-    whatsappPhoneNumberId: business?.whatsappPhoneNumberId ?? "",
-    whatsappBusinessAccountId: business?.whatsappBusinessAccountId ?? "",
-    whatsappDisplayPhone: business?.whatsappDisplayPhone ?? "",
-  });
+  const result = await withApiTenantContext("manageWhatsApp", async (tx, context) => listWhatsAppChannels(tx, context));
+  if (result.kind === "unauthenticated") return jsonError("Unauthorized.", 401);
+  if (result.kind === "forbidden") return jsonError("Forbidden.", 403);
+  return jsonOk({ channels: result.value });
 }
 
-export async function PUT(request: Request) {
-  const session = await requireApiSession();
-
-  if (!session) {
-    return jsonError("Unauthorized.", 401);
-  }
-
+export async function POST(request: Request) {
   const body = await parseJsonBody(request);
-  const parsed = whatsappConfigSchema.safeParse(body);
+  const parsed = connectWhatsAppChannelSchema.safeParse(body);
 
   if (!parsed.success) {
     return jsonError("Invalid WhatsApp configuration.", 422, {
@@ -35,11 +21,17 @@ export async function PUT(request: Request) {
     });
   }
 
-  const business = await updateWhatsAppConfig({
-    businessId: session.user.businessId,
-    input: parsed.data,
-    userId: session.user.id,
-  });
-
-  return jsonOk(business);
+  try {
+    const prepared = await withApiTenantContext("manageWhatsApp", async (tx, context) => ({ context, channelId: await getConnectChannelId(tx, context, parsed.data.phoneNumberId) }));
+    if (prepared.kind === "unauthenticated") return jsonError("Unauthorized.", 401);
+    if (prepared.kind === "forbidden") return jsonError("Forbidden.", 403);
+    const verified = await verifyWhatsAppCredentials({ phoneNumberId: parsed.data.phoneNumberId, wabaId: parsed.data.whatsappBusinessAccountId, accessToken: parsed.data.accessToken });
+    const result = await withApiTenantContext("manageWhatsApp", (tx, context) => persistConnectedChannel(tx, context, { ...parsed.data, channelId: prepared.value.channelId, verified }));
+    if (result.kind === "unauthenticated") return jsonError("Unauthorized.", 401);
+    if (result.kind === "forbidden") return jsonError("Forbidden.", 403);
+    return jsonOk(toPublicWhatsAppChannel(result.value), { status: 201 });
+  } catch (error) {
+    if (error instanceof WhatsAppChannelError) return jsonError(error.message, error.status, { code: error.code });
+    return jsonError("Unable to connect this WhatsApp number.", 502);
+  }
 }

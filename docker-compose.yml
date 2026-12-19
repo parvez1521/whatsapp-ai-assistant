@@ -5,21 +5,123 @@ services:
     environment:
       POSTGRES_DB: whatsapp_ai_receptionist
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      DB_MIGRATOR_PASSWORD: ${DB_MIGRATOR_PASSWORD:?Set DB_MIGRATOR_PASSWORD in .env}
+      DB_RUNTIME_PASSWORD: ${DB_RUNTIME_PASSWORD:?Set DB_RUNTIME_PASSWORD in .env}
+      DB_WORKER_PASSWORD: ${DB_WORKER_PASSWORD:?Set DB_WORKER_PASSWORD in .env}
+      DB_INGRESS_PASSWORD: ${DB_INGRESS_PASSWORD:?Set DB_INGRESS_PASSWORD in .env}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_BIND_ADDRESS:-127.0.0.1}:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres/00-create-roles.sh:/docker-entrypoint-initdb.d/00-create-roles.sh:ro
+      - ./docker/postgres/roles.sql:/docker/postgres/roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d whatsapp_ai_receptionist"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: builder
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DIRECT_DATABASE_URL: postgresql://whatsapp_ai_migrator:${DB_MIGRATOR_PASSWORD}@postgres:5432/whatsapp_ai_receptionist
+      NODE_ENV: production
+    command: ["sh", "-c", "npm run prisma:migrate:deploy && npm run db:grant-runtime-roles"]
 
   app:
     build:
       context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
     depends_on:
-      - postgres
-    env_file:
-      - .env
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql://whatsapp_ai_runtime:${DB_RUNTIME_PASSWORD}@postgres:5432/whatsapp_ai_receptionist
+      WEBHOOK_INGRESS_DATABASE_URL: postgresql://whatsapp_ai_ingress:${DB_INGRESS_PASSWORD}@postgres:5432/whatsapp_ai_receptionist
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
+      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?Set NEXTAUTH_SECRET in .env.compose}
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+      CLOUDFLARE_AI_TEXT_MODEL: ${CLOUDFLARE_AI_TEXT_MODEL:-@cf/zai-org/glm-4.7-flash}
+      CLOUDFLARE_AI_EMBEDDING_MODEL: ${CLOUDFLARE_AI_EMBEDDING_MODEL:-}
+      CLOUDFLARE_AI_GLOBAL_DAILY_REQUEST_CAP: ${CLOUDFLARE_AI_GLOBAL_DAILY_REQUEST_CAP:-1000}
+      CLOUDFLARE_AI_ORG_DAILY_REQUEST_CAP: ${CLOUDFLARE_AI_ORG_DAILY_REQUEST_CAP:-50}
+      CLOUDFLARE_AI_REQUEST_TIMEOUT_MS: ${CLOUDFLARE_AI_REQUEST_TIMEOUT_MS:-15000}
+      CLOUDFLARE_AI_USAGE_ADMIN_USER_IDS: ${CLOUDFLARE_AI_USAGE_ADMIN_USER_IDS:-}
+      OPERATIONS_ADMIN_USER_IDS: ${OPERATIONS_ADMIN_USER_IDS:-}
+      WHATSAPP_CREDENTIAL_ENCRYPTION_KEY: ${WHATSAPP_CREDENTIAL_ENCRYPTION_KEY:?Set WHATSAPP_CREDENTIAL_ENCRYPTION_KEY in .env.compose}
+      META_APP_ID: ${META_APP_ID:-}
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      META_GRAPH_API_VERSION: ${META_GRAPH_API_VERSION:-v27.0}
+      WHATSAPP_WEBHOOK_VERIFY_TOKEN: ${WHATSAPP_WEBHOOK_VERIFY_TOKEN:?Set WHATSAPP_WEBHOOK_VERIFY_TOKEN in .env.compose}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-60000}
+      RATE_LIMIT_MAX_AUTH_ATTEMPTS: ${RATE_LIMIT_MAX_AUTH_ATTEMPTS:-10}
+      RATE_LIMIT_MAX_WEBHOOK_EVENTS: ${RATE_LIMIT_MAX_WEBHOOK_EVENTS:-120}
+      RATE_LIMIT_MAX_ORGANIZATION_ACTIONS: ${RATE_LIMIT_MAX_ORGANIZATION_ACTIONS:-120}
+      SEED_OWNER_EMAIL: ${SEED_OWNER_EMAIL:-owner@example.com}
+      SEED_OWNER_PASSWORD: ${SEED_OWNER_PASSWORD:?Set SEED_OWNER_PASSWORD in .env.compose}
     ports:
-      - "3000:3000"
+      - "${APP_BIND_ADDRESS:-127.0.0.1}:${APP_HOST_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 1G
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      WORKER_PROCESS: "true"
+      WORKER_DATABASE_URL: postgresql://whatsapp_ai_worker:${DB_WORKER_PASSWORD}@postgres:5432/whatsapp_ai_receptionist
+      WORKER_DATABASE_POOL_MAX: "4"
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+      CLOUDFLARE_AI_TEXT_MODEL: ${CLOUDFLARE_AI_TEXT_MODEL:-@cf/zai-org/glm-4.7-flash}
+      CLOUDFLARE_AI_EMBEDDING_MODEL: ${CLOUDFLARE_AI_EMBEDDING_MODEL:-}
+      CLOUDFLARE_AI_GLOBAL_DAILY_REQUEST_CAP: ${CLOUDFLARE_AI_GLOBAL_DAILY_REQUEST_CAP:-1000}
+      CLOUDFLARE_AI_ORG_DAILY_REQUEST_CAP: ${CLOUDFLARE_AI_ORG_DAILY_REQUEST_CAP:-50}
+      CLOUDFLARE_AI_REQUEST_TIMEOUT_MS: ${CLOUDFLARE_AI_REQUEST_TIMEOUT_MS:-15000}
+      WHATSAPP_CREDENTIAL_ENCRYPTION_KEY: ${WHATSAPP_CREDENTIAL_ENCRYPTION_KEY:?Set WHATSAPP_CREDENTIAL_ENCRYPTION_KEY in .env.compose}
+      META_APP_ID: ${META_APP_ID:-}
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      META_GRAPH_API_VERSION: ${META_GRAPH_API_VERSION:-v27.0}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    healthcheck:
+      test: ["CMD", "./node_modules/.bin/tsx", "workers/healthcheck.ts"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 512M
 
 volumes:
   postgres-data:

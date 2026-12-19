@@ -12,6 +12,7 @@ export const signUpSchema = z.object({
   businessName: z.string().min(2).max(120),
   businessCategory: z.string().min(2).max(80),
   timezone: z.string().min(2).max(64),
+  inviteCode: z.string().trim().max(64).optional(),
 });
 
 export type SignInInput = z.infer<typeof signInSchema>;

@@ -1,19 +1,13 @@
 import { parseJsonBody } from "@/lib/http/request";
 import { jsonError, jsonOk } from "@/lib/http/response";
 import { updateBookingStatus } from "@/lib/services/crm-service";
-import { requireApiSession } from "@/lib/tenant/api";
+import { withApiTenantContext } from "@/lib/tenant/api";
 import { updateBookingSchema } from "@/lib/validation/crm";
 
 export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ bookingId: string }> },
 ) {
-  const session = await requireApiSession();
-
-  if (!session) {
-    return jsonError("Unauthorized.", 401);
-  }
-
   const body = await parseJsonBody(request);
   const parsed = updateBookingSchema.safeParse(body);
 
@@ -26,15 +20,16 @@ export async function PATCH(
   const { bookingId } = await params;
 
   try {
-    const booking = await updateBookingStatus({
+    const result = await withApiTenantContext("viewLeads", (tx, context) => updateBookingStatus({
+      tx,
+      context,
       bookingId,
-      businessId: session.user.businessId,
       notes: parsed.data.notes,
       status: parsed.data.status,
-      userId: session.user.id,
-    });
-
-    return jsonOk(booking);
+    }));
+    if (result.kind === "unauthenticated") return jsonError("Unauthorized.", 401);
+    if (result.kind === "forbidden") return jsonError("Forbidden.", 403);
+    return jsonOk(result.value);
   } catch (error) {
     return jsonError(error instanceof Error ? error.message : "Unable to update booking.", 404);
   }

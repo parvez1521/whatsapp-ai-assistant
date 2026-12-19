@@ -10,9 +10,18 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     env:
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/whatsapp_ai_receptionist?schema=public
+      DATABASE_URL: postgresql://whatsapp_ai_runtime:runtime-test-password@127.0.0.1:55439/whatsapp_ai_receptionist
+      DIRECT_DATABASE_URL: postgresql://whatsapp_ai_migrator:migrator-test-password@127.0.0.1:55439/whatsapp_ai_receptionist
+      WORKER_DATABASE_URL: postgresql://whatsapp_ai_worker:worker-test-password@127.0.0.1:55439/whatsapp_ai_receptionist
+      WEBHOOK_INGRESS_DATABASE_URL: postgresql://whatsapp_ai_ingress:ingress-test-password@127.0.0.1:55439/whatsapp_ai_receptionist
+      TEST_DATABASE_URL: postgresql://whatsapp_ai_runtime:runtime-test-password@127.0.0.1:55439/whatsapp_ai_receptionist
+      RUNTIME_TEST_DATABASE_URL: postgresql://whatsapp_ai_runtime:runtime-test-password@127.0.0.1:55439/whatsapp_ai_receptionist
+      WORKER_TEST_DATABASE_URL: postgresql://whatsapp_ai_worker:worker-test-password@127.0.0.1:55439/whatsapp_ai_receptionist
+      MIGRATION_TEST_DATABASE_URL: postgresql://whatsapp_ai_migrator:migrator-test-password@127.0.0.1:55439/whatsapp_ai_receptionist
+      INGRESS_TEST_DATABASE_URL: postgresql://whatsapp_ai_ingress:ingress-test-password@127.0.0.1:55439/whatsapp_ai_receptionist
       NEXTAUTH_SECRET: 1234567890123456
       NEXTAUTH_URL: http://localhost:3000
+      WHATSAPP_CREDENTIAL_ENCRYPTION_KEY: 0000000000000000000000000000000000000000000000000000000000000000
       WHATSAPP_WEBHOOK_VERIFY_TOKEN: token
     services:
       postgres:
@@ -22,7 +31,7 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
         ports:
-          - 5432:5432
+          - 55439:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d whatsapp_ai_receptionist"
           --health-interval 10s
@@ -41,8 +50,21 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Create restricted database roles
+        run: >-
+          psql "postgresql://postgres:postgres@localhost:5432/whatsapp_ai_receptionist"
+          --set=ON_ERROR_STOP=1
+          --set=migrator_password=migrator-test-password
+          --set=runtime_password=runtime-test-password
+          --set=worker_password=worker-test-password
+          --set=ingress_password=ingress-test-password
+          --file=docker/postgres/roles.sql
+
       - name: Generate Prisma client
         run: npm run prisma:generate
+
+      - name: Apply database migrations
+        run: npm run prisma:migrate:deploy && npm run db:grant-runtime-roles
 
       - name: Lint
         run: npm run lint
@@ -50,5 +72,14 @@ jobs:
       - name: Test
         run: npm run test
 
+      - name: Test worker database role
+        run: WORKER_PROCESS=true npm run test -- lib/queue/worker-service.test.ts lib/queue/worker-claims.test.ts app/api/webhook/whatsapp/route.test.ts
+
       - name: Build
         run: npm run build
+
+      - name: Build web container
+        run: docker build --file Dockerfile --tag whatsapp-ai-app:ci .
+
+      - name: Build private worker container
+        run: docker build --file Dockerfile.worker --tag whatsapp-ai-worker:ci .

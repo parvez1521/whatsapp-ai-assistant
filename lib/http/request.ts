@@ -1,3 +1,13 @@
+import { randomUUID } from "node:crypto";
+
+export function getRequestId(request?: Request) {
+  const headerId = request?.headers.get("x-request-id")?.trim();
+  if (headerId && /^[a-zA-Z0-9._-]{8,64}$/.test(headerId)) {
+    return headerId;
+  }
+  return randomUUID();
+}
+
 export function getRequestIp(request: Request) {
   const forwarded = request.headers.get("x-forwarded-for");
   if (forwarded) {

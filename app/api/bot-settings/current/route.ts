@@ -1,27 +1,17 @@
 import { parseJsonBody } from "@/lib/http/request";
 import { jsonError, jsonOk } from "@/lib/http/response";
 import { getBusinessWorkspace, updateBotSettings } from "@/lib/services/business-service";
-import { requireApiSession } from "@/lib/tenant/api";
+import { withApiTenantContext } from "@/lib/tenant/api";
 import { botSettingSchema } from "@/lib/validation/business";
 
 export async function GET() {
-  const session = await requireApiSession();
-
-  if (!session) {
-    return jsonError("Unauthorized.", 401);
-  }
-
-  const business = await getBusinessWorkspace(session.user.businessId);
-  return jsonOk(business?.botSetting ?? null);
+  const result = await withApiTenantContext("manageBusinessSettings", async (tx, context) => (await getBusinessWorkspace(tx, context))?.botSetting ?? null);
+  if (result.kind === "unauthenticated") return jsonError("Unauthorized.", 401);
+  if (result.kind === "forbidden") return jsonError("Forbidden.", 403);
+  return jsonOk(result.value);
 }
 
 export async function PUT(request: Request) {
-  const session = await requireApiSession();
-
-  if (!session) {
-    return jsonError("Unauthorized.", 401);
-  }
-
   const body = await parseJsonBody(request);
   const parsed = botSettingSchema.safeParse(body);
 
@@ -31,11 +21,8 @@ export async function PUT(request: Request) {
     });
   }
 
-  const botSetting = await updateBotSettings({
-    businessId: session.user.businessId,
-    input: parsed.data,
-    userId: session.user.id,
-  });
-
-  return jsonOk(botSetting);
+  const result = await withApiTenantContext("manageBusinessSettings", (tx, context) => updateBotSettings({ tx, context, input: parsed.data }));
+  if (result.kind === "unauthenticated") return jsonError("Unauthorized.", 401);
+  if (result.kind === "forbidden") return jsonError("Forbidden.", 403);
+  return jsonOk(result.value);
 }

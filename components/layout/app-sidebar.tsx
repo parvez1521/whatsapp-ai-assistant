@@ -2,28 +2,44 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BookOpen, Building2, CalendarRange, LayoutDashboard, MessageSquare, Settings2, Users } from "lucide-react";
+import { BookOpen, Building2, CalendarRange, LayoutDashboard, MessageSquare, Settings2, Users, BrainCircuit, Database, ChartNoAxesCombined, ShieldCheck, Workflow, Bell, Sparkles } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
 import { SignOutButton } from "@/components/layout/sign-out-button";
+import { OrganizationSwitcher } from "@/components/layout/organization-switcher";
+import { hasPermission, type Permission } from "@/lib/tenant/authorization";
+import type { OrganizationRole } from "@/generated/prisma/client";
 
 const navigation = [
-  { href: "/dashboard", label: "Overview", icon: LayoutDashboard },
-  { href: "/conversations", label: "Conversations", icon: MessageSquare },
-  { href: "/leads", label: "Leads", icon: Users },
-  { href: "/bookings", label: "Bookings", icon: CalendarRange },
-  { href: "/settings/business", label: "Settings", icon: Settings2 },
-  { href: "/settings/faq", label: "FAQs", icon: BookOpen },
-];
+  { href: "/dashboard", label: "Overview", icon: LayoutDashboard, permission: "viewAnalytics" },
+  { href: "/onboarding", label: "Onboarding", icon: Sparkles, permission: "manageBusinessSettings" },
+  { href: "/conversations", label: "Conversations", icon: MessageSquare, permission: "manageConversations" },
+  { href: "/notifications", label: "Notifications", icon: Bell, permission: "manageConversations" },
+  { href: "/contacts", label: "Contacts", icon: Users, permission: "manageConversations" },
+  { href: "/leads", label: "Leads", icon: Users, permission: "viewLeads" },
+  { href: "/bookings", label: "Bookings", icon: CalendarRange, permission: "viewLeads" },
+  { href: "/settings/business", label: "Settings", icon: Settings2, permission: "manageBusinessSettings" },
+  { href: "/settings/faq", label: "FAQs", icon: BookOpen, permission: "manageKnowledge" },
+  { href: "/settings/knowledge", label: "Knowledge", icon: Database, permission: "manageKnowledge" },
+  { href: "/settings/playground", label: "Test bot", icon: BrainCircuit, permission: "manageKnowledge" },
+  { href: "/automations", label: "Automations", icon: Workflow, permission: "manageAutomations" },
+  { href: "/settings/ai-usage", label: "AI usage", icon: ChartNoAxesCombined, permission: "viewAnalytics" },
+] satisfies Array<{ href: string; label: string; icon: typeof LayoutDashboard; permission: Permission }>;
 
 export function AppSidebar({
   businessName,
   category,
+  organizationName,
+  role,
+  operationsAdmin,
 }: {
   businessName: string;
   category: string;
+  organizationName: string;
+  role: OrganizationRole;
+  operationsAdmin: boolean;
 }) {
   const pathname = usePathname();
 
@@ -35,17 +51,19 @@ export function AppSidebar({
             <Building2 className="size-5" />
           </div>
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Workspace</p>
-            <h2 className="mt-1 text-lg font-semibold">{businessName}</h2>
-            <p className="text-sm text-muted-foreground">{category}</p>
+            <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Organization</p>
+            <h2 className="mt-1 text-lg font-semibold">{organizationName}</h2>
+            <p className="text-sm text-muted-foreground">{role.toLowerCase()} · {category}</p>
+            <p className="mt-2 text-xs text-muted-foreground">Business: {businessName}</p>
           </div>
+          <OrganizationSwitcher />
         </CardContent>
       </Card>
 
       <Card className="bg-white/85">
         <CardContent className="p-3">
           <nav className="space-y-1">
-            {navigation.map((item) => {
+            {[...navigation.filter((item) => hasPermission(role, item.permission)), ...(operationsAdmin ? [{ href: "/operations", label: "Operations", icon: ShieldCheck, permission: "viewAnalytics" as const }] : [])].map((item) => {
               const isActive =
                 pathname === item.href || (item.href !== "/dashboard" && pathname.startsWith(item.href));
 

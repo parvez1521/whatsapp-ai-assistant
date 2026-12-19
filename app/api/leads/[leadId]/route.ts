@@ -1,19 +1,13 @@
 import { parseJsonBody } from "@/lib/http/request";
 import { jsonError, jsonOk } from "@/lib/http/response";
 import { updateLeadStatus } from "@/lib/services/crm-service";
-import { requireApiSession } from "@/lib/tenant/api";
+import { withApiTenantContext } from "@/lib/tenant/api";
 import { updateLeadSchema } from "@/lib/validation/crm";
 
 export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ leadId: string }> },
 ) {
-  const session = await requireApiSession();
-
-  if (!session) {
-    return jsonError("Unauthorized.", 401);
-  }
-
   const body = await parseJsonBody(request);
   const parsed = updateLeadSchema.safeParse(body);
 
@@ -26,15 +20,16 @@ export async function PATCH(
   const { leadId } = await params;
 
   try {
-    const lead = await updateLeadStatus({
-      businessId: session.user.businessId,
+    const result = await withApiTenantContext("viewLeads", (tx, context) => updateLeadStatus({
+      tx,
+      context,
       leadId,
       notes: parsed.data.notes,
       status: parsed.data.status,
-      userId: session.user.id,
-    });
-
-    return jsonOk(lead);
+    }));
+    if (result.kind === "unauthenticated") return jsonError("Unauthorized.", 401);
+    if (result.kind === "forbidden") return jsonError("Forbidden.", 403);
+    return jsonOk(result.value);
   } catch (error) {
     return jsonError(error instanceof Error ? error.message : "Unable to update lead.", 404);
   }

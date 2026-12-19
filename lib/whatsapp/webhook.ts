@@ -3,37 +3,43 @@ import crypto from "node:crypto";
 import { env } from "@/lib/env";
 import { logger } from "@/lib/logging/logger";
 import { whatsappWebhookSchema } from "@/lib/validation/webhook";
-import type { NormalizedWhatsAppMessage } from "@/types/api";
+import type { NormalizedWhatsAppMessage, NormalizedWhatsAppStatusUpdate } from "@/types/api";
 
-export function verifyWhatsAppSignature(rawBody: string, signatureHeader: string | null) {
-  if (!env.WHATSAPP_APP_SECRET) {
-    return true;
-  }
+function dateFromEpoch(timestamp?: string) {
+  if (!timestamp) return undefined;
+  const value = Number(timestamp);
+  if (!Number.isSafeInteger(value) || value <= 0) return undefined;
+  const result = new Date(value * 1000);
+  return Number.isNaN(result.getTime()) ? undefined : result;
+}
 
-  if (!signatureHeader) {
+export function verifyWhatsAppSignature(
+  rawBody: Uint8Array,
+  signatureHeader: string | null,
+  appSecret: string = env.META_APP_SECRET,
+) {
+  // This marker is accepted only inside the test runner; it is never a deployment bypass.
+  if (process.env.NODE_ENV === "test" && signatureHeader === "test:mock") return true;
+
+  if (!appSecret || !signatureHeader || !/^sha256=[a-f0-9]{64}$/.test(signatureHeader)) {
     return false;
   }
 
-  const expected = `sha256=${crypto
-    .createHmac("sha256", env.WHATSAPP_APP_SECRET)
-    .update(rawBody)
-    .digest("hex")}`;
+  const provided = Buffer.from(signatureHeader.slice("sha256=".length), "hex");
+  const expected = crypto.createHmac("sha256", appSecret).update(Buffer.from(rawBody)).digest();
 
-  try {
-    return crypto.timingSafeEqual(Buffer.from(signatureHeader), Buffer.from(expected));
-  } catch {
-    return false;
-  }
+  return provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
 }
 
 export function normalizeWhatsAppMessages(payload: unknown): {
   messages: NormalizedWhatsAppMessage[];
-  statusUpdates: Array<{ externalMessageId: string; status: string }>;
+  statusUpdates: NormalizedWhatsAppStatusUpdate[];
+  eventObject: string;
 } {
   const parsed = whatsappWebhookSchema.parse(payload);
 
   const messages: NormalizedWhatsAppMessage[] = [];
-  const statusUpdates: Array<{ externalMessageId: string; status: string }> = [];
+  const statusUpdates: NormalizedWhatsAppStatusUpdate[] = [];
 
   for (const entry of parsed.entry) {
     for (const change of entry.changes) {
@@ -41,10 +47,16 @@ export function normalizeWhatsAppMessages(payload: unknown): {
 
       if (change.value.statuses?.length) {
         for (const status of change.value.statuses) {
-          statusUpdates.push({
-            externalMessageId: status.id,
-            status: status.status,
-          });
+          if (phoneNumberId) {
+            statusUpdates.push({
+              phoneNumberId,
+              externalMessageId: status.id,
+              ...(status.recipient_id ? { recipientPhone: status.recipient_id } : {}),
+              status: status.status,
+              providerTimestamp: dateFromEpoch(status.timestamp),
+              errorCode: status.errors?.[0]?.code,
+            });
+          }
         }
       }
 
@@ -53,24 +65,24 @@ export function normalizeWhatsAppMessages(payload: unknown): {
       }
 
       const contactsByWaId = new Map(
-        (change.value.contacts ?? []).map((contact) => [contact.wa_id, contact.profile.name ?? null]),
+        (change.value.contacts ?? []).map((contact) => [contact.wa_id, contact.profile?.name ?? null]),
       );
 
       for (const message of change.value.messages) {
         const text = message.text?.body?.trim() ?? "";
-        if (!text) {
+        if (message.type !== "text" || !text) {
           logger.warn({ type: message.type }, "Skipping unsupported inbound WhatsApp message.");
           continue;
         }
 
         messages.push({
-          businessPhoneNumberId: phoneNumberId,
+          phoneNumberId,
           customerPhone: message.from,
           customerName: contactsByWaId.get(message.from) ?? null,
           externalMessageId: message.id,
           messageType: message.type,
           text,
-          raw: message as unknown as Record<string, unknown>,
+          providerTimestamp: dateFromEpoch(message.timestamp),
         });
       }
     }
@@ -79,5 +91,6 @@ export function normalizeWhatsAppMessages(payload: unknown): {
   return {
     messages,
     statusUpdates,
+    eventObject: parsed.object,
   };
 }

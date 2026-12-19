@@ -1,9 +1,18 @@
-import { PrismaClient } from "@prisma/client";
+import "dotenv/config";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@/generated/prisma/client";
 
 import { hashPassword } from "../lib/auth/password";
 import { env } from "../lib/env";
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({
+  adapter: new PrismaPg({
+    connectionString: process.env.DATABASE_URL,
+    max: 1,
+    idleTimeoutMillis: 300_000,
+    connectionTimeoutMillis: 5_000,
+  }),
+});
 
 async function main() {
   const passwordHash = await hashPassword(env.SEED_OWNER_PASSWORD);
@@ -23,30 +32,49 @@ async function main() {
     },
   });
 
-  const business = await prisma.business.upsert({
-    where: {
-      ownerUserId: user.id,
+  const existingOwnerMembership = await prisma.organizationMember.findFirst({
+    where: { userId: user.id, role: "OWNER", organization: { business: { isNot: null } } },
+    orderBy: { createdAt: "asc" },
+    include: { organization: true },
+  });
+
+  const organization = existingOwnerMembership?.organization ?? (await prisma.organization.create({
+    data: {
+      name: "Bright Smiles Dental",
+      members: { create: { userId: user.id, role: "OWNER" } },
     },
+  }));
+
+  const business = await prisma.business.upsert({
+    where: { organizationId: organization.id },
     update: {
       name: "Bright Smiles Dental",
       category: "Dental clinic",
       timezone: "America/New_York",
       phoneNumber: "+1 555 0100",
       location: "245 Cedar Ave, Brooklyn, NY",
-      whatsappPhoneNumberId: "demo-phone-number-id",
-      whatsappBusinessAccountId: "demo-business-account-id",
-      whatsappDisplayPhone: "+1 555 0100",
     },
     create: {
-      ownerUserId: user.id,
+      organizationId: organization.id,
       name: "Bright Smiles Dental",
       category: "Dental clinic",
       timezone: "America/New_York",
       phoneNumber: "+1 555 0100",
       location: "245 Cedar Ave, Brooklyn, NY",
-      whatsappPhoneNumberId: "demo-phone-number-id",
+    },
+  });
+
+  const whatsappChannel = await prisma.whatsAppChannel.upsert({
+    where: { phoneNumberId: "demo-phone-number-id" },
+    update: {},
+    create: {
+      businessId: business.id,
+      provider: "META_CLOUD_API",
+      displayName: "Demo number — add real credentials to connect",
+      phoneNumberId: "demo-phone-number-id",
       whatsappBusinessAccountId: "demo-business-account-id",
-      whatsappDisplayPhone: "+1 555 0100",
+      displayPhoneNumber: "+1 555 0100",
+      connectionStatus: "PENDING_CREDENTIALS",
     },
   });
 
@@ -114,19 +142,22 @@ async function main() {
 
   const conversation = await prisma.conversation.upsert({
     where: {
-      businessId_customerPhone: {
+      businessId_whatsappChannelId_customerPhone: {
         businessId: business.id,
+        whatsappChannelId: whatsappChannel.id,
         customerPhone: "+15550111",
       },
     },
     update: {
       customerName: "Emily Torres",
+      whatsappChannelId: whatsappChannel.id,
       status: "OPEN",
       lastMessageAt: new Date(),
       unansweredCount: 0,
     },
     create: {
       businessId: business.id,
+      whatsappChannelId: whatsappChannel.id,
       customerPhone: "+15550111",
       customerName: "Emily Torres",
       status: "OPEN",
@@ -140,6 +171,7 @@ async function main() {
       {
         businessId: business.id,
         conversationId: conversation.id,
+        whatsappChannelId: whatsappChannel.id,
         channelMessageId: "demo-inbound-1",
         direction: "INBOUND",
         role: "CUSTOMER",
@@ -150,6 +182,7 @@ async function main() {
       {
         businessId: business.id,
         conversationId: conversation.id,
+        whatsappChannelId: whatsappChannel.id,
         channelMessageId: "demo-outbound-1",
         direction: "OUTBOUND",
         role: "ASSISTANT",
@@ -196,7 +229,7 @@ async function main() {
 
   console.log("Seed completed.");
   console.log(`Owner email: ${env.SEED_OWNER_EMAIL}`);
-  console.log(`Owner password: ${env.SEED_OWNER_PASSWORD}`);
+  console.log("Owner password is stored in the local .env file.");
 }
 
 main()

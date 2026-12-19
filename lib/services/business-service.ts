@@ -1,10 +1,11 @@
-import { prisma } from "@/lib/db";
-import { createAuditLog } from "@/lib/services/audit-service";
-import type { BotSettingInput, BusinessProfileInput, FAQInput, WhatsAppConfigInput } from "@/lib/validation/business";
+import type { DatabaseTransaction } from "@/lib/database/client";
+import type { TenantContext } from "@/lib/database/tenant-authorization";
+import { createTenantAuditLog } from "@/lib/services/audit-service";
+import type { BotSettingInput, BusinessProfileInput, FAQInput } from "@/lib/validation/business";
 
-export async function getBusinessWorkspace(businessId: string) {
-  return prisma.business.findUnique({
-    where: { id: businessId },
+export async function getBusinessWorkspace(tx: DatabaseTransaction, context: TenantContext) {
+  return tx.business.findFirst({
+    where: { id: context.businessId, organizationId: context.organizationId },
     include: {
       botSetting: true,
       faqs: {
@@ -15,16 +16,16 @@ export async function getBusinessWorkspace(businessId: string) {
 }
 
 export async function updateBusinessProfile({
-  businessId,
+  tx,
+  context,
   input,
-  userId,
 }: {
-  businessId: string;
+  tx: DatabaseTransaction;
+  context: TenantContext;
   input: BusinessProfileInput;
-  userId: string;
 }) {
-  const business = await prisma.business.update({
-    where: { id: businessId },
+  const business = await tx.business.update({
+    where: { id: context.businessId },
     data: {
       name: input.name,
       category: input.category,
@@ -34,81 +35,61 @@ export async function updateBusinessProfile({
     },
   });
 
-  await createAuditLog({
+  await createTenantAuditLog(tx, {
     action: "business.updated",
-    businessId,
+    businessId: context.businessId,
     entityId: business.id,
     entityType: "business",
     payload: input,
-    userId,
-  });
-
-  return business;
-}
-
-export async function updateWhatsAppConfig({
-  businessId,
-  input,
-  userId,
-}: {
-  businessId: string;
-  input: WhatsAppConfigInput;
-  userId: string;
-}) {
-  const business = await prisma.business.update({
-    where: { id: businessId },
-    data: {
-      whatsappPhoneNumberId: input.whatsappPhoneNumberId || null,
-      whatsappBusinessAccountId: input.whatsappBusinessAccountId || null,
-      whatsappDisplayPhone: input.whatsappDisplayPhone || null,
-    },
-  });
-
-  await createAuditLog({
-    action: "whatsapp.updated",
-    businessId,
-    entityId: business.id,
-    entityType: "business",
-    payload: {
-      ...input,
-      whatsappPhoneNumberId: input.whatsappPhoneNumberId ? "[configured]" : null,
-      whatsappBusinessAccountId: input.whatsappBusinessAccountId ? "[configured]" : null,
-    },
-    userId,
+    userId: context.userId,
   });
 
   return business;
 }
 
 export async function updateBotSettings({
-  businessId,
+  tx,
+  context,
   input,
-  userId,
 }: {
-  businessId: string;
+  tx: DatabaseTransaction;
+  context: TenantContext;
   input: BotSettingInput;
-  userId: string;
 }) {
-  const botSetting = await prisma.botSetting.upsert({
+  const botSetting = await tx.botSetting.upsert({
     where: {
-      businessId,
+      businessId: context.businessId,
     },
     update: {
       openingHours: input.openingHours || null,
       servicesOffered: input.servicesOffered || null,
       pricingNotes: input.pricingNotes || null,
       toneOfVoice: input.toneOfVoice || null,
+      businessDescription: input.businessDescription || null,
+      responseLanguage: input.responseLanguage,
+      responseStyle: input.responseStyle,
+      customInstructions: input.customInstructions || null,
+      greetingMessage: input.greetingMessage || null,
+      fallbackMessage: input.fallbackMessage || null,
+      maxResponseLength: input.maxResponseLength,
       escalationMessage: input.escalationMessage,
       leadCaptureEnabled: input.leadCaptureEnabled,
       bookingCaptureEnabled: input.bookingCaptureEnabled,
       autoReplyEnabled: input.autoReplyEnabled,
     },
     create: {
-      businessId,
+      businessId: context.businessId,
       openingHours: input.openingHours || null,
       servicesOffered: input.servicesOffered || null,
       pricingNotes: input.pricingNotes || null,
       toneOfVoice: input.toneOfVoice || null,
+      businessDescription: input.businessDescription || null,
+      responseLanguage: input.responseLanguage,
+      responseStyle: input.responseStyle,
+      customInstructions: input.customInstructions || null,
+      greetingMessage: input.greetingMessage || null,
+      fallbackMessage: input.fallbackMessage || null,
+      maxResponseLength: input.maxResponseLength,
       escalationMessage: input.escalationMessage,
       leadCaptureEnabled: input.leadCaptureEnabled,
       bookingCaptureEnabled: input.bookingCaptureEnabled,
@@ -116,32 +97,32 @@ export async function updateBotSettings({
     },
   });
 
-  await createAuditLog({
+  await createTenantAuditLog(tx, {
     action: "bot-settings.updated",
-    businessId,
+    businessId: context.businessId,
     entityId: botSetting.id,
     entityType: "botSetting",
     payload: input,
-    userId,
+    userId: context.userId,
   });
 
   return botSetting;
 }
 
 export async function upsertFaq({
-  businessId,
+  tx,
+  context,
   input,
-  userId,
 }: {
-  businessId: string;
+  tx: DatabaseTransaction;
+  context: TenantContext;
   input: FAQInput;
-  userId: string;
 }) {
   if (input.id) {
-    const existingFaq = await prisma.fAQ.findFirst({
+    const existingFaq = await tx.fAQ.findFirst({
       where: {
         id: input.id,
-        businessId,
+        businessId: context.businessId,
       },
       select: { id: true },
     });
@@ -150,7 +131,7 @@ export async function upsertFaq({
       throw new Error("FAQ not found.");
     }
 
-    const faq = await prisma.fAQ.update({
+    const faq = await tx.fAQ.update({
       where: {
         id: input.id,
       },
@@ -162,21 +143,21 @@ export async function upsertFaq({
       },
     });
 
-    await createAuditLog({
+    await createTenantAuditLog(tx, {
       action: "faq.updated",
-      businessId,
+      businessId: context.businessId,
       entityId: faq.id,
       entityType: "faq",
       payload: input,
-      userId,
+      userId: context.userId,
     });
 
     return faq;
   }
 
-  const faq = await prisma.fAQ.create({
+  const faq = await tx.fAQ.create({
     data: {
-      businessId,
+      businessId: context.businessId,
       question: input.question,
       answer: input.answer,
       sortOrder: input.sortOrder,
@@ -184,31 +165,31 @@ export async function upsertFaq({
     },
   });
 
-  await createAuditLog({
+  await createTenantAuditLog(tx, {
     action: "faq.created",
-    businessId,
+    businessId: context.businessId,
     entityId: faq.id,
     entityType: "faq",
     payload: input,
-    userId,
+    userId: context.userId,
   });
 
   return faq;
 }
 
 export async function deleteFaq({
-  businessId,
+  tx,
+  context,
   faqId,
-  userId,
 }: {
-  businessId: string;
+  tx: DatabaseTransaction;
+  context: TenantContext;
   faqId: string;
-  userId: string;
 }) {
-  const existingFaq = await prisma.fAQ.findFirst({
+  const existingFaq = await tx.fAQ.findFirst({
     where: {
       id: faqId,
-      businessId,
+      businessId: context.businessId,
     },
     select: { id: true },
   });
@@ -217,17 +198,17 @@ export async function deleteFaq({
     throw new Error("FAQ not found.");
   }
 
-  const faq = await prisma.fAQ.delete({
+  const faq = await tx.fAQ.delete({
     where: {
       id: faqId,
     },
   });
 
-  await createAuditLog({
+  await createTenantAuditLog(tx, {
     action: "faq.deleted",
-    businessId,
+    businessId: context.businessId,
     entityId: faq.id,
     entityType: "faq",
-    userId,
+    userId: context.userId,
   });
 }

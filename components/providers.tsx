@@ -1,17 +1,21 @@
 "use client";
 
 import { Toaster } from "sonner";
+import { SessionProvider } from "next-auth/react";
 
-export function Providers() {
+export function Providers({ children }: { children: React.ReactNode }) {
   return (
-    <Toaster
-      position="top-right"
-      richColors
-      toastOptions={{
-        classNames: {
-          toast: "border border-border bg-card text-card-foreground shadow-lg",
-        },
-      }}
-    />
+    <SessionProvider>
+      {children}
+      <Toaster
+        position="top-right"
+        richColors
+        toastOptions={{
+          classNames: {
+            toast: "border border-border bg-card text-card-foreground shadow-lg",
+          },
+        }}
+      />
+    </SessionProvider>
   );
 }

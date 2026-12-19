@@ -16,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { apiFetch } from "@/lib/fetcher";
 import { signUpSchema, type SignUpInput } from "@/lib/validation/auth";
 
-export function SignUpForm() {
+export function SignUpForm({ inviteGateEnabled = false }: { inviteGateEnabled?: boolean }) {
   const router = useRouter();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const form = useForm<SignUpInput>({
@@ -28,6 +28,7 @@ export function SignUpForm() {
       businessName: "",
       businessCategory: "",
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+      inviteCode: "",
     },
   });
 
@@ -108,6 +109,17 @@ export function SignUpForm() {
               <Input id="businessCategory" placeholder="Dental clinic, salon, repair shop..." {...form.register("businessCategory")} />
             </FormField>
           </div>
+          {inviteGateEnabled ? (
+            <div className="md:col-span-2">
+              <FormField
+                htmlFor="inviteCode"
+                label="Beta invite code"
+                error={form.formState.errors.inviteCode?.message}
+              >
+                <Input id="inviteCode" placeholder="BETA-XXXX-XXXX" {...form.register("inviteCode")} />
+              </FormField>
+            </div>
+          ) : null}
           <div className="md:col-span-2">
             <Button className="w-full" disabled={isSubmitting} type="submit">
               {isSubmitting ? <Loader2 className="size-4 animate-spin" /> : null}

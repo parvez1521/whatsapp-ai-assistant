@@ -1,14 +1,10 @@
-import { requireApiSession } from "@/lib/tenant/api";
+import { withApiTenantContext } from "@/lib/tenant/api";
 import { jsonError, jsonOk } from "@/lib/http/response";
 import { listBookingRequests } from "@/lib/services/dashboard-service";
 
 export async function GET() {
-  const session = await requireApiSession();
-
-  if (!session) {
-    return jsonError("Unauthorized.", 401);
-  }
-
-  const bookings = await listBookingRequests(session.user.businessId, 50);
-  return jsonOk(bookings);
+  const result = await withApiTenantContext("viewLeads", (tx, context) => listBookingRequests(tx, context, 50));
+  if (result.kind === "unauthenticated") return jsonError("Unauthorized.", 401);
+  if (result.kind === "forbidden") return jsonError("Forbidden.", 403);
+  return jsonOk(result.value);
 }

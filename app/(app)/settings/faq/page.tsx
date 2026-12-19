@@ -1,8 +1,9 @@
 import { FaqManager } from "@/components/forms/faq-manager";
 import { PageHeader } from "@/components/shared/page-header";
-import { requireCurrentBusiness } from "@/lib/auth/session";
+import { requireCurrentBusiness, requirePermission } from "@/lib/auth/session";
 
 export default async function FaqSettingsPage() {
+  await requirePermission("manageKnowledge");
   const { business } = await requireCurrentBusiness();
 
   return (

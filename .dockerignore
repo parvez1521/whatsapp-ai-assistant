@@ -1,7 +1,44 @@
+# Added 2026-12-17 (Phase 6.3A.5.4, Muse handover audit).
+# Without this file, `COPY . .` in both Dockerfiles copied the host
+# node_modules, .next, docs/QA screenshots and .env into the builder
+# layer on every build -- a major cause of Docker storage exhaustion,
+# and a secret-leak risk (.env must never enter an image layer).
+
+# Dependencies and build output (recreated inside the image)
+node_modules
+.next
+out
+coverage
+*.tsbuildinfo
+
+# Secrets -- never in image layers
+.env
+.env.*
+!.env.example
+
+# VCS and editor state
 .git
 .gitignore
-.next
-coverage
-node_modules
-npm-debug.log
-README.md
+.DS_Store
+.vscode
+.idea
+
+# Test / QA artifacts (not needed to build or run)
+test-results
+playwright-report
+e2e
+tests
+
+# Docs, screenshots and scratch output (not imported by the app)
+docs
+work
+outputs
+
+# Logs
+*.log
+npm-debug.log*
+
+# Test files import tests/ helpers; Next build type-checks every .ts file,
+# so excluding tests/ alone breaks the Docker build. Exclude both together.
+**/*.test.ts
+**/*.test.tsx

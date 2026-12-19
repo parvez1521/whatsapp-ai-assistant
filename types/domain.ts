@@ -9,10 +9,13 @@ export type ConversationListItem = {
   id: string;
   customerName: string | null;
   customerPhone: string;
+  assignedToUserId: string | null;
   status: "OPEN" | "NEEDS_HUMAN" | "CLOSED";
   unansweredCount: number;
   lastMessageAt: Date;
   lastMessagePreview: string;
+  channelPhoneNumber: string | null;
+  tags: Array<{ id: string; name: string; color: string }>;
 };
 
 export type LeadListItem = {
@@ -32,7 +35,24 @@ export type BookingRequestListItem = {
   serviceRequested: string | null;
   preferredDateText: string | null;
   preferredTimeText: string | null;
+  requestedSlotStartAt: Date | null;
+  requestedSlotEndAt: Date | null;
   status: "NEW" | "CONTACTED" | "CONFIRMED" | "CLOSED";
   notes: string | null;
+  createdAt: Date;
+};
+
+export type BookingAppointmentListItem = {
+  id: string;
+  bookingRequestId: string | null;
+  conversationId: string | null;
+  customerName: string | null;
+  customerPhone: string;
+  serviceRequested: string | null;
+  startAt: Date;
+  endAt: Date;
+  status: "CONFIRMED" | "CANCELLED";
+  notes: string | null;
+  cancelledAt: Date | null;
   createdAt: Date;
 };

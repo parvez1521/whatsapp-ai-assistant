@@ -1,57 +1,35 @@
-type RateLimitEntry = {
-  count: number;
-  resetAt: number;
-};
+import type { RateLimiter, RateLimitInput, RateLimitResult } from "@/lib/rate-limit/types";
 
-const globalStore = globalThis as unknown as {
-  __rateLimitStore?: Map<string, RateLimitEntry>;
-};
+type Entry = { count: number; resetAt: number };
 
-const store = globalStore.__rateLimitStore ?? new Map<string, RateLimitEntry>();
+/** Local-development adapter only. State is process-local and is not shared across instances. */
+export class MemoryRateLimiter implements RateLimiter {
+  private readonly store = new Map<string, Entry>();
 
-if (!globalStore.__rateLimitStore) {
-  globalStore.__rateLimitStore = store;
-}
+  async check({ key, max, windowMs }: RateLimitInput): Promise<RateLimitResult> {
+    const now = Date.now();
+    const current = this.store.get(key);
 
-export function checkRateLimit({
-  key,
-  max,
-  windowMs,
-}: {
-  key: string;
-  max: number;
-  windowMs: number;
-}) {
-  const now = Date.now();
-  const existing = store.get(key);
+    if (!current || current.resetAt <= now) {
+      if (this.store.size >= 50_000) {
+        for (const [storedKey, entry] of this.store) {
+          if (entry.resetAt <= now) this.store.delete(storedKey);
+        }
+      }
 
-  if (!existing || existing.resetAt <= now) {
-    store.set(key, {
-      count: 1,
-      resetAt: now + windowMs,
-    });
+      if (this.store.size >= 50_000) {
+        return { success: false, remaining: 0, resetAt: now + windowMs };
+      }
 
-    return {
-      success: true,
-      remaining: max - 1,
-      resetAt: now + windowMs,
-    };
+      this.store.set(key, { count: 1, resetAt: now + windowMs });
+      return { success: true, remaining: max - 1, resetAt: now + windowMs };
+    }
+
+    if (current.count >= max) {
+      return { success: false, remaining: 0, resetAt: current.resetAt };
+    }
+
+    current.count += 1;
+    return { success: true, remaining: max - current.count, resetAt: current.resetAt };
   }
-
-  if (existing.count >= max) {
-    return {
-      success: false,
-      remaining: 0,
-      resetAt: existing.resetAt,
-    };
-  }
-
-  existing.count += 1;
-  store.set(key, existing);
-
-  return {
-    success: true,
-    remaining: max - existing.count,
-    resetAt: existing.resetAt,
-  };
 }

@@ -3,15 +3,28 @@ import { CalendarRange, MessageSquareText, PhoneCall, TriangleAlert } from "luci
 import { ConversationTable } from "@/components/dashboard/conversation-table";
 import { StatCard } from "@/components/dashboard/stat-card";
 import { PageHeader } from "@/components/shared/page-header";
-import { requireCurrentBusiness } from "@/lib/auth/session";
+import { redirect } from "next/navigation";
+import { withTenantContext } from "@/lib/database/tenant-context";
 import { getDashboardSummary, listConversations } from "@/lib/services/dashboard-service";
+import { hasPermission } from "@/lib/tenant/authorization";
 
 export default async function DashboardPage() {
-  const { business } = await requireCurrentBusiness();
-  const [summary, conversations] = await Promise.all([
-    getDashboardSummary(business.id),
-    listConversations(business.id),
-  ]);
+  const data = await withTenantContext({}, async (tx, context) => {
+    if (!hasPermission(context.role, "viewAnalytics")) return null;
+    const [summary, conversations, agentMemberships] = await Promise.all([
+      getDashboardSummary(tx, context),
+      listConversations(tx, context),
+      hasPermission(context.role, "assignConversations")
+        ? tx.organizationMember.findMany({
+            where: { organizationId: context.organizationId, role: "AGENT" },
+            select: { user: { select: { id: true, name: true, email: true } } },
+          })
+        : Promise.resolve([]),
+    ]);
+    return { summary, conversations, agents: hasPermission(context.role, "assignConversations") ? agentMemberships.map(({ user }) => user) : undefined };
+  });
+  if (!data) redirect("/sign-in");
+  const { summary, conversations, agents } = data;
 
   return (
     <div className="space-y-6">
@@ -47,7 +60,7 @@ export default async function DashboardPage() {
         />
       </div>
 
-      <ConversationTable conversations={conversations} />
+      <ConversationTable conversations={conversations} agents={agents} />
     </div>
   );
 }

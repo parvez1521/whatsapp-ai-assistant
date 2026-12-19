@@ -1,8 +1,9 @@
 import { BusinessProfileForm } from "@/components/forms/business-profile-form";
 import { PageHeader } from "@/components/shared/page-header";
-import { requireCurrentBusiness } from "@/lib/auth/session";
+import { requireCurrentBusiness, requirePermission } from "@/lib/auth/session";
 
 export default async function BusinessSettingsPage() {
+  await requirePermission("manageBusinessSettings");
   const { business } = await requireCurrentBusiness();
 
   return (
