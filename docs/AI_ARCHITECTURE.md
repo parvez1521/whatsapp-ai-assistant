@@ -6,4 +6,4 @@ The WhatsApp service keeps Phase 3 channel resolution, webhook verification, ded
 
 The provider model is server-configured; workspaces cannot select a provider or model. If Cloudflare credentials are absent, the deterministic provider is used. No paid provider fallback exists. Playground requests use the same tenant settings and accounting, but never persist into real conversation or WhatsApp tables.
 
-Current text model: `@cf/zai-org/glm-4.7-flash`. Embeddings are not used. The database does not have pgvector available, so retrieval uses tenant-scoped PostgreSQL full-text search plus lexical overlap ranking.
+Current text model: `@cf/meta/llama-3.1-8b-instruct-fast`, chosen on 2026-12-19 for low latency and clean structured JSON in Hinglish customer chats; the previous GLM default returned empty final content within the app token budget and silently fell back to rules replies. Embeddings are not used. The database does not have pgvector available, so retrieval uses tenant-scoped PostgreSQL full-text search plus lexical overlap ranking.

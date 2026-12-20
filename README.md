@@ -179,7 +179,7 @@ Optional but needed for live Cloudflare AI and full production behavior:
 
 - `CLOUDFLARE_ACCOUNT_ID`
 - `CLOUDFLARE_API_TOKEN` (Workers AI Read and Edit permission)
-- `CLOUDFLARE_AI_TEXT_MODEL` (defaults to `@cf/zai-org/glm-4.7-flash`)
+- `CLOUDFLARE_AI_TEXT_MODEL` (defaults to `@cf/meta/llama-3.1-8b-instruct-fast`)
 - `CLOUDFLARE_AI_GLOBAL_DAILY_REQUEST_CAP`
 - `CLOUDFLARE_AI_ORG_DAILY_REQUEST_CAP`
 - `WHATSAPP_CREDENTIAL_ENCRYPTION_KEY`

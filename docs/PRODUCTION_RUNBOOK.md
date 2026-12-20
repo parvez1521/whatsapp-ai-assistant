@@ -39,7 +39,7 @@
 | --- | --- | --- |
 | `CLOUDFLARE_ACCOUNT_ID` | `""` | Cloudflare Workers AI account ID |
 | `CLOUDFLARE_API_TOKEN` | `""` | Cloudflare Workers AI API token |
-| `CLOUDFLARE_AI_TEXT_MODEL` | `@cf/zai-org/glm-4.7-flash` | Text model identifier |
+| `CLOUDFLARE_AI_TEXT_MODEL` | `@cf/meta/llama-3.1-8b-instruct-fast` | Text model identifier |
 | `CLOUDFLARE_AI_EMBEDDING_MODEL` | `""` | Optional embedding model |
 | `CLOUDFLARE_AI_GLOBAL_DAILY_REQUEST_CAP` | `1000` | Global daily AI request cap |
 | `CLOUDFLARE_AI_ORG_DAILY_REQUEST_CAP` | `50` | Per-organization daily AI request cap |
