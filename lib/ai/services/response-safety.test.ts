@@ -28,4 +28,19 @@ describe("AI response safety", () => {
     expect(decision.leadData?.phone).toBe("+15550000000");
     expect(decision.needsHumanFollowUp).toBe(true);
   });
-});
+
+  it("accepts a Hinglish refusal instead of repeating price and appointment", () => {
+    const response = aiResponseSchema.parse({ replyText: "Haircut ka price Rs 299 hai. Kal shaam 6 baje appointment mil jaayega?", intent: "PRICING", confidence: 0.9, needsHumanFollowUp: false, reason: "specific", leadData: null, bookingData: { serviceRequested: "Haircut" }, sourceChunkIds: ["chunk-1"], language: "hinglish" });
+    const decision = toLegacyDecision(response, { ...input, customerMessage: "mujhe haircut nahi karwaana hai" }, new Set(["chunk-1"]));
+    expect(decision.replyText).toBe("Theek hai, koi baat nahi. Aapko kisi aur cheez me help chahiye?");
+    expect(decision.intent).toBe("OTHER");
+    expect(decision.bookingData).toBeNull();
+    expect(decision.sourceChunkIds).toEqual([]);
+  });
+
+  it("never lets the model confirm an appointment it cannot check", () => {
+    const response = aiResponseSchema.parse({ replyText: "Kal shaam 6 baje aapko haircut mil sakta hai. Aapka appointment confirm hai.", intent: "BOOKING", confidence: 0.9, needsHumanFollowUp: false, reason: "specific", leadData: null, bookingData: { serviceRequested: "Haircut", preferredDateText: "Kal", preferredTimeText: "shaam 6 baje" }, sourceChunkIds: ["chunk-1"], language: "hinglish" });
+    const decision = toLegacyDecision(response, { ...input, customerMessage: "kal shaam 6 baje ka appointment mil sakta hai? availability hai?" }, new Set(["chunk-1"]));
+    expect(decision.replyText).toBe("Aapki appointment request note kar li hai. Team availability check karke aapko confirm karegi.");
+    expect(decision.bookingData?.serviceRequested).toBe("Haircut");
+  });});
