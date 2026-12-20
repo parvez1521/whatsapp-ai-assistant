@@ -43,4 +43,10 @@ describe("AI response safety", () => {
     const decision = toLegacyDecision(response, { ...input, customerMessage: "kal shaam 6 baje ka appointment mil sakta hai? availability hai?" }, new Set(["chunk-1"]));
     expect(decision.replyText).toBe("Aapki appointment request note kar li hai. Team availability check karke aapko confirm karegi.");
     expect(decision.bookingData?.serviceRequested).toBe("Haircut");
+  });
+  it("answers a cancel-policy question instead of treating it as a refusal", () => {
+    const response = aiResponseSchema.parse({ replyText: "Cancel karne par koi charge nahi hai, 2 ghante pehle bata dein.", intent: "FAQ", confidence: 0.9, needsHumanFollowUp: false, reason: "specific", leadData: null, bookingData: null, sourceChunkIds: ["chunk-1"], language: "hinglish" });
+    const decision = toLegacyDecision(response, { ...input, customerMessage: "Appointment cancel karna hai, charge lagega kya?" }, new Set(["chunk-1"]));
+    expect(decision.replyText).toContain("koi charge nahi");
+    expect(decision.intent).toBe("FAQ");
   });});

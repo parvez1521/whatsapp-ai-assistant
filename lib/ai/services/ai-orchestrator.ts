@@ -88,8 +88,9 @@ const confirmClaimPattern = /\b(appointment|booking|slot|reservation)\b[^.?!]{0,
 
 export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.parse>, input: AIOrchestratorInput, allowedSourceIds: Set<string>) {
   const sourceChunkIds = response.sourceChunkIds.filter((id) => allowedSourceIds.has(id)).slice(0, 8);
-  const declined = declinePattern.test(input.customerMessage) || cancelPattern.test(input.customerMessage);
-  const cancelling = cancelPattern.test(input.customerMessage);
+  const asksPolicyQuestion = /\?/.test(input.customerMessage) && /\b(charge|kaise|policy|lagega|refund|hoga kya|kar sakte|possible)\b/iu.test(input.customerMessage);
+  const declined = !asksPolicyQuestion && (declinePattern.test(input.customerMessage) || cancelPattern.test(input.customerMessage));
+  const cancelling = !asksPolicyQuestion && cancelPattern.test(input.customerMessage);
   const confirmClaim = !declined && confirmClaimPattern.test(response.replyText);
   const requiresGrounding = ["FAQ", "PRICING", "SUPPORT", "OTHER"].includes(response.intent);
   const unsupportedClaim = !declined && requiresGrounding && sourceChunkIds.length === 0 && !isGreeting(input.customerMessage);
