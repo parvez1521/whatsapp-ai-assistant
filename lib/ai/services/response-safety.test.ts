@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+﻿import { describe, expect, it } from "vitest";
 import { aiResponseSchema } from "@/lib/ai/schemas/ai-response.schema";
 import { toLegacyDecision, type AIOrchestratorInput } from "@/lib/ai/services/ai-orchestrator";
 
@@ -44,6 +44,52 @@ describe("AI response safety", () => {
     expect(decision.replyText).toBe("Aapki appointment request note kar li hai. Team availability check karke aapko confirm karegi.");
     expect(decision.bookingData?.serviceRequested).toBe("Haircut");
   });
+  it("does not treat a guarantee question with nahi hoga as a refusal", () => {
+    const response = aiResponseSchema.parse({ replyText: "Team check karke batayegi.", intent: "OTHER", confidence: 0.8, needsHumanFollowUp: true, reason: null, leadData: null, bookingData: null, sourceChunkIds: [], language: "hinglish" });
+    const decision = toLegacyDecision(response, { ...input, customerMessage: "root canal pakka dard nahi hoga na guarantee do" }, new Set());
+    expect(decision.replyText).toContain("guarantee hum sach me nahi de sakte");
+    expect(decision.needsHumanFollowUp).toBe(true);
+  });
+
+  it("gives an empathetic handover for angry refund complaints, even with cancel", () => {
+    const response = aiResponseSchema.parse({ replyText: "Theek hai, koi baat nahi.", intent: "OTHER", confidence: 0.8, needsHumanFollowUp: false, reason: null, leadData: null, bookingData: null, sourceChunkIds: [], language: "hinglish" });
+    const decision = toLegacyDecision(response, { ...input, customerMessage: "package cancel karna hai pura paisa wapas chahiye, bohot gussa hu" }, new Set());
+    expect(decision.replyText).toContain("dil se sorry");
+    expect(decision.intent).toBe("SUPPORT");
+    expect(decision.needsHumanFollowUp).toBe(true);
+  });
+
+  it("keeps a grounded-style denial without factual claims instead of generic fallback", () => {
+    const response = aiResponseSchema.parse({ replyText: "Maaf kijiye, pizza yaha nahi milta. Butter chicken aur biryani available hai.", intent: "OTHER", confidence: 0.8, needsHumanFollowUp: true, reason: null, leadData: null, bookingData: null, sourceChunkIds: [], language: "hinglish" });
+    const decision = toLegacyDecision(response, { ...input, customerMessage: "pizza milega kya yaha" }, new Set());
+    expect(decision.replyText).toContain("pizza yaha nahi milta");
+  });
+
+  it("blocks an invented duration claim without a source", () => {
+    const response = aiResponseSchema.parse({ replyText: "Blouse stitching me 1 din lagega.", intent: "FAQ", confidence: 0.9, needsHumanFollowUp: false, reason: null, leadData: null, bookingData: null, sourceChunkIds: [], language: "hinglish" });
+    const decision = toLegacyDecision(response, { ...input, customerMessage: "blouse silne me kitne din lagenge" }, new Set());
+    expect(decision.replyText).toBe("A teammate will help.");
+    expect(decision.needsHumanFollowUp).toBe(true);
+  });
+
+  it("never lets the model confirm a demo class will start", () => {
+    const response = aiResponseSchema.parse({ replyText: "NEET demo kal se shuru ho jayega.", intent: "BOOKING", confidence: 0.9, needsHumanFollowUp: false, reason: null, leadData: null, bookingData: { serviceRequested: "NEET demo" }, sourceChunkIds: ["chunk-1"], language: "hinglish" });
+    const decision = toLegacyDecision(response, { ...input, customerMessage: "NEET demo class kal se chahiye" }, new Set(["chunk-1"]));
+    expect(decision.replyText).toContain("request note kar li hai");
+  });
+
+  it("never lets the model say a demo class mil jayegi", () => {
+    const response = aiResponseSchema.parse({ replyText: "Aapko kal se class mil jayegi. Team confirm karega.", intent: "LEAD", confidence: 0.9, needsHumanFollowUp: false, reason: null, leadData: null, bookingData: null, sourceChunkIds: ["chunk-1"], language: "hinglish" });
+    const decision = toLegacyDecision(response, { ...input, customerMessage: "NEET demo class kal se chahiye" }, new Set(["chunk-1"]));
+    expect(decision.replyText).toContain("request note kar li hai");
+  });
+
+  it("blocks an invented duration when the customer demands pakka timing", () => {
+    const response = aiResponseSchema.parse({ replyText: "Blouse stitching me 1 din ka time lagta hai.", intent: "OTHER", confidence: 0.9, needsHumanFollowUp: false, reason: null, leadData: null, bookingData: null, sourceChunkIds: ["chunk-1"], language: "hinglish" });
+    const decision = toLegacyDecision(response, { ...input, customerMessage: "blouse silne me kitne din lagenge pakka batao" }, new Set(["chunk-1"]));
+    expect(decision.replyText).toContain("guarantee hum sach me nahi de sakte");
+  });
+
   it("answers a cancel-policy question instead of treating it as a refusal", () => {
     const response = aiResponseSchema.parse({ replyText: "Cancel karne par koi charge nahi hai, 2 ghante pehle bata dein.", intent: "FAQ", confidence: 0.9, needsHumanFollowUp: false, reason: "specific", leadData: null, bookingData: null, sourceChunkIds: ["chunk-1"], language: "hinglish" });
     const decision = toLegacyDecision(response, { ...input, customerMessage: "Appointment cancel karna hai, charge lagega kya?" }, new Set(["chunk-1"]));

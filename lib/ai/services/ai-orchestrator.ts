@@ -1,4 +1,4 @@
-import { AIProviderError, AIUsageLimitError } from "@/lib/ai/errors/ai-errors";
+﻿import { AIProviderError, AIUsageLimitError } from "@/lib/ai/errors/ai-errors";
 import { CloudflareWorkersAIProvider } from "@/lib/ai/providers/cloudflare-workers-ai";
 import { RulesProvider } from "@/lib/ai/providers/rules-provider";
 import { DeterministicTestProvider } from "@/lib/ai/providers/deterministic-test-provider";
@@ -82,24 +82,32 @@ function fallbackResult(input: AIOrchestratorInput, sources: KnowledgeSource[], 
   return fallbackProvider.generate(base).then((result) => ({ result, base }));
 }
 
-const declinePattern = /\b(no thanks|not interested|don'?t want|do not want|nahi(?:n)?\s+(?:chahiye|karwaana|karvaana|karwana|karvana|karna|lena|aana|hoga)|chahiye\s+nahi(?:n)?|mat\s+(?:karo|karna|bhejo)|band karo|rehne do)\b/iu;
+const declinePattern = /\b(no thanks|not interested|don'?t want|do not want|nahi(?:n)?\s+(?:chahiye|karwaana|karvaana|karwana|karvana|karna|lena|aana)|chahiye\s+nahi(?:n)?|mat\s+(?:karo|karna|bhejo)|band karo|rehne do)\b/iu;
+const angryPattern = /\b(paisa wapas|refund|complaint|gussa|legal action|bimar pad|chot lagi|order late|dard aur badh|aapne galti|kharab nikl|thanda aaya|kharab sabzi)\b/iu;
+const urgentPattern = /(notice aaya|tension ho rahi|dog bimar|pet bimar|bimar hai.{0,30}dikhana)/iu;
+const guaranteeAskPattern = /\b(guarantee|pakka)\b/iu;
+const factualClaimPattern = /(Rs\.?\s?\d|\b\d[\d,]*\s*(baje|din|ghante|percent|%|kg|litre|mahine|saal)\b|\bcosts?\b[^.]{0,20}\d|\b\d{3,}\b)/iu;
 const cancelPattern = /\bcancel\b/iu;
-const confirmClaimPattern = /\b(appointment|booking|slot|reservation)\b[^.?!]{0,40}\b(confirm|confirmed|pakka|available|mil jayega|mil jaayega|mil sakta hai|ho gaya|ho jayega)\b|\b(confirm|confirmed)\b[^.?!]{0,30}\b(appointment|booking|slot)\b/iu;
+const confirmClaimPattern = /\b(appointment|booking|slot|reservation|demo|trial|class|table|room|visit|shoot|order)\b[^.?!]{0,40}\b(confirm|confirmed|pakka|available|mil jayega|mil jayegi|mil jaayega|mil jaayegi|mil sakta hai|mil sakti hai|ho gaya|ho jayega|shuru ho jayega|fix ho gaya|fix karwaya|book ho gaya|book karwaya)\b|\b(confirm|confirmed)\b[^.?!]{0,30}\b(appointment|booking|slot)\b/iu;
 
 export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.parse>, input: AIOrchestratorInput, allowedSourceIds: Set<string>) {
   const sourceChunkIds = response.sourceChunkIds.filter((id) => allowedSourceIds.has(id)).slice(0, 8);
   const asksPolicyQuestion = /\?/.test(input.customerMessage) && /\b(charge|kaise|policy|lagega|refund|hoga kya|kar sakte|possible)\b/iu.test(input.customerMessage);
-  const declined = !asksPolicyQuestion && (declinePattern.test(input.customerMessage) || cancelPattern.test(input.customerMessage));
+  const angry = angryPattern.test(input.customerMessage) || urgentPattern.test(input.customerMessage);
+  const declined = !angry && !asksPolicyQuestion && (declinePattern.test(input.customerMessage) || cancelPattern.test(input.customerMessage));
+  const guaranteeGuard = !angry && guaranteeAskPattern.test(input.customerMessage) && !/guarantee (nahi|nahin)/iu.test(response.replyText) && (sourceChunkIds.length === 0 || /pakka (khatm|hoga|milega|ban)|guarantee (hai|dete hain|de sakte hain)/iu.test(response.replyText) || factualClaimPattern.test(response.replyText));
   const cancelling = !asksPolicyQuestion && cancelPattern.test(input.customerMessage);
   const confirmClaim = !declined && confirmClaimPattern.test(response.replyText);
   const requiresGrounding = ["FAQ", "PRICING", "SUPPORT", "OTHER"].includes(response.intent);
-  const unsupportedClaim = !declined && requiresGrounding && sourceChunkIds.length === 0 && !isGreeting(input.customerMessage);
-  const requiresHandover = unsupportedClaim || cancelling || response.confidence < 0.35 || response.needsHumanFollowUp;
+  const unsupportedClaim = !declined && !angry && !guaranteeGuard && requiresGrounding && sourceChunkIds.length === 0 && factualClaimPattern.test(response.replyText) && !isGreeting(input.customerMessage);
+  const requiresHandover = angry || guaranteeGuard || unsupportedClaim || cancelling || response.confidence < 0.35 || response.needsHumanFollowUp;
   const declineReply = response.language === "en" ? "No problem at all. Is there anything else I can help you with?" : "Theek hai, koi baat nahi. Aapko kisi aur cheez me help chahiye?";
   const bookingRequestReply = response.language === "en" ? "I have noted your appointment request. The team will check availability and confirm with you." : "Aapki appointment request note kar li hai. Team availability check karke aapko confirm karegi.";
-  const replyText = declined ? declineReply : unsupportedClaim ? (input.fallbackMessage?.trim() || input.escalationMessage) : confirmClaim ? bookingRequestReply : response.replyText.slice(0, input.maxResponseLength ?? 400);
-  const safeLead = !declined && input.leadCaptureEnabled !== false && response.leadData && (response.intent === "LEAD" || response.intent === "BOOKING") ? { name: response.leadData.name ?? input.customerName ?? null, phone: input.customerPhone, serviceNeeded: response.leadData.serviceNeeded ?? null } : null;
-  const safeBooking = !declined && input.bookingCaptureEnabled !== false && response.bookingData && response.intent === "BOOKING" ? { name: response.bookingData.name ?? input.customerName ?? null, phone: input.customerPhone, serviceRequested: response.bookingData.serviceRequested ?? null, preferredDateText: response.bookingData.preferredDateText ?? null, preferredTimeText: response.bookingData.preferredTimeText ?? null } : null;
+  const angryReply = response.language === "en" ? "I am really sorry for this trouble. I have flagged this for the team on priority; they will look into it and get back to you shortly." : "Maaf kijiye, aapko takleef hui iske liye dil se sorry. Maine ye team ko priority par bhej diya hai, wo jald check karke aapse sampark karegi.";
+  const guaranteeReply = response.language === "en" ? "We cannot honestly guarantee that outcome. The team will check your case and confirm what is realistically possible." : "Is baat ki pakki guarantee hum sach me nahi de sakte. Team aapka case check karke batayegi ki kya realistic possible hai.";
+  const replyText = angry ? angryReply : declined ? declineReply : guaranteeGuard ? guaranteeReply : unsupportedClaim ? (input.fallbackMessage?.trim() || input.escalationMessage) : confirmClaim ? bookingRequestReply : response.replyText.slice(0, input.maxResponseLength ?? 400);
+  const safeLead = !angry && !declined && input.leadCaptureEnabled !== false && response.leadData && (response.intent === "LEAD" || response.intent === "BOOKING") ? { name: response.leadData.name ?? input.customerName ?? null, phone: input.customerPhone, serviceNeeded: response.leadData.serviceNeeded ?? null } : null;
+  const safeBooking = !angry && !declined && input.bookingCaptureEnabled !== false && response.bookingData && response.intent === "BOOKING" ? { name: response.bookingData.name ?? input.customerName ?? null, phone: input.customerPhone, serviceRequested: response.bookingData.serviceRequested ?? null, preferredDateText: response.bookingData.preferredDateText ?? null, preferredTimeText: response.bookingData.preferredTimeText ?? null } : null;
   return {
     replyText,
     needsHumanFollowUp: requiresHandover,
@@ -110,7 +118,7 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
     responseConfidenceSource: "validated_ai_response_schema" as const,
     responseConfidenceAt: new Date().toISOString(),
     reason: declined ? "Customer declined; accepted without repeating the declined offer." : confirmClaim ? "Booking confirmation claim replaced with a request-only reply." : unsupportedClaim ? "No relevant approved business source supported the factual answer." : requiresHandover ? "The assistant flagged this for staff review." : sourceChunkIds.length ? "Answered from approved business information." : "General greeting.",
-    intent: declined ? "OTHER" as const : response.intent,
+    intent: angry ? "SUPPORT" as const : declined ? "OTHER" as const : response.intent,
     selectedLanguage: response.language,
     sourceChunkIds: declined ? [] : sourceChunkIds,
   };
