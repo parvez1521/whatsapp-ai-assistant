@@ -294,6 +294,7 @@ model Organization {
   domainEvents           DomainEvent[]
   broadcastCampaigns     BroadcastCampaign[]
   broadcastRecipients    BroadcastRecipient[]
+  aiProviderSettings     AiProviderSetting[]
 
   @@index([name])
 }
@@ -1189,4 +1190,23 @@ model BroadcastRecipient {
 
   @@unique([campaignId, phone])
   @@index([businessId, campaignId, status])
+}
+
+model AiProviderSetting {
+  id                   String       @id @default(cuid())
+  organizationId       String
+  organization         Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  provider             String       @db.VarChar(40)
+  model                String       @db.VarChar(160)
+  encryptedApiKey      String?      @db.Text
+  encryptionIv         String?
+  encryptionAuthTag    String?
+  encryptionKeyVersion Int?
+  enabled              Boolean      @default(true)
+  priority             Int          @default(100)
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+
+  @@unique([organizationId, provider, model])
+  @@index([organizationId, enabled, priority])
 }

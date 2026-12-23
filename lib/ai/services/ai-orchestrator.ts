@@ -1,14 +1,18 @@
-﻿import { AIProviderError, AIUsageLimitError } from "@/lib/ai/errors/ai-errors";
+import { AIProviderError, AIUsageLimitError } from "@/lib/ai/errors/ai-errors";
 import { CloudflareWorkersAIProvider } from "@/lib/ai/providers/cloudflare-workers-ai";
 import { RulesProvider } from "@/lib/ai/providers/rules-provider";
 import { DeterministicTestProvider } from "@/lib/ai/providers/deterministic-test-provider";
+import { OpenAICompatibleProvider } from "@/lib/ai/providers/openai-compatible-provider";
+import { getFreeProvider } from "@/lib/ai/providers/free-model-catalog";
+import { buildProviderChain, type OrgProviderSetting, type ProviderChainEntry } from "@/lib/ai/providers/provider-chain";
+import { platformEnvKeys } from "@/lib/ai/services/ai-provider-settings-service";
 import { env } from "@/lib/env";
 import { aiResponseSchema } from "@/lib/ai/schemas/ai-response.schema";
 import { buildSystemPrompt, buildUserPrompt } from "@/lib/ai/prompts/system-prompts";
 import { detectIntent, isGreeting, preferredLanguage } from "@/lib/ai/services/intent-detector";
 import { scoreKnowledgeOverlap, type KnowledgeSource } from "@/lib/ai/services/retrieval-service";
 import type { AIStorage } from "@/lib/ai/services/ai-storage";
-import type { AIProviderInput } from "@/lib/ai/providers/ai-provider.interface";
+import type { AIProvider, AIProviderInput } from "@/lib/ai/providers/ai-provider.interface";
 import type { AIConversationDecision } from "@/types/api";
 import type { AIUsageSource } from "@/generated/prisma/client";
 
@@ -38,6 +42,7 @@ export type AIOrchestratorInput = {
   recentMessages: Array<{ role: "customer" | "assistant"; content: string }>;
   source: AIUsageSource;
   providerOverride?: import("@/lib/ai/providers/ai-provider.interface").AIProvider;
+  providerChainOverride?: import("@/lib/ai/providers/ai-provider.interface").AIProvider[];
 };
 
 function virtualSources(input: AIOrchestratorInput, message: string): KnowledgeSource[] {
@@ -123,6 +128,37 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
     sourceChunkIds: declined ? [] : sourceChunkIds,
   };
 }
+function instantiateChainProvider(entry: ProviderChainEntry): AIProvider {
+  if (entry.provider === "cloudflare") {
+    return new CloudflareWorkersAIProvider(fetch, env.CLOUDFLARE_ACCOUNT_ID, env.CLOUDFLARE_API_TOKEN, entry.model);
+  }
+  const info = getFreeProvider(entry.provider);
+  return new OpenAICompatibleProvider({
+    providerId: entry.provider,
+    model: entry.model,
+    baseUrl: info?.baseUrl ?? "",
+    apiKey: entry.apiKey ?? "",
+  });
+}
+
+async function buildChainProviders(input: AIOrchestratorInput, storage: AIStorage): Promise<AIProvider[]> {
+  if (input.providerChainOverride) return input.providerChainOverride;
+  if (input.providerOverride) return [input.providerOverride];
+  if (env.AI_TEST_PROVIDER === "deterministic") return [new DeterministicTestProvider()];
+  let settings: OrgProviderSetting[] = [];
+  try {
+    settings = (await storage.loadProviderSettings?.()) ?? [];
+  } catch {
+    settings = [];
+  }
+  const entries = buildProviderChain(settings, {
+    envKeys: platformEnvKeys(),
+    cloudflareConfigured: CloudflareWorkersAIProvider.isConfigured(),
+    cloudflareModel: env.CLOUDFLARE_AI_TEXT_MODEL,
+  });
+  return entries.map(instantiateChainProvider);
+}
+
 export async function generateReceptionistDecision(input: AIOrchestratorInput, storage: AIStorage): Promise<AIConversationDecision> {
   const language = preferredLanguage(input.responseLanguage ?? "AUTO", input.customerMessage);
   const intent = detectIntent(input.customerMessage);
@@ -136,7 +172,7 @@ export async function generateReceptionistDecision(input: AIOrchestratorInput, s
     .sort((a, b) => b.score - a.score)
     .slice(0, 5);
   const fallbackMessage = input.fallbackMessage?.trim() || input.escalationMessage;
-  const provider = input.providerOverride ?? (env.AI_TEST_PROVIDER === "deterministic" ? new DeterministicTestProvider() : CloudflareWorkersAIProvider.isConfigured() ? new CloudflareWorkersAIProvider() : new RulesProvider());
+  const providers = await buildChainProviders(input, storage);
   const history = input.recentMessages.slice(-6).map((message) => ({ role: message.role, content: message.content.slice(0, 800) }));
   const providerBase: AIProviderInput = {
     systemPrompt: "",
@@ -167,31 +203,43 @@ export async function generateReceptionistDecision(input: AIOrchestratorInput, s
   providerBase.systemPrompt = buildSystemPrompt(promptInput);
   providerBase.userPrompt = buildUserPrompt(providerBase, history);
   const allowedIds = new Set(sources.map((source) => source.id));
-  const startedAt = Date.now();
-  let reservation: Awaited<ReturnType<AIStorage["reserve"]>> | null = null;
-  const isCloudflare = provider.name === "cloudflare-workers-ai";
+  const failures: string[] = [];
 
-  if (isCloudflare) {
+  const safeRecord = async (record: Parameters<AIStorage["record"]>[0]) => {
     try {
-      reservation = await storage.reserve();
-    } catch (error) {
-      if (error instanceof AIUsageLimitError) {
-        await storage.recordLimit(input.source, error.scope);
-        const { result } = await fallbackResult(input, sources, language, intent);
-        const parsed = parseModelResponse(result.responseText);
-        const decision = toLegacyDecision(parsed, input, allowedIds);
-        return { ...decision, sources: sources.filter((source) => decision.sourceChunkIds.includes(source.id)), provider: "rules", model: null, fallbackReason: `${error.scope}_limit_reached` };
-      }
-      throw error;
+      await storage.record(record);
+    } catch {
+      // Usage bookkeeping must never block a customer reply.
     }
-  }
+  };
 
-  try {
-    const result = await provider.generate(providerBase);
-    const parsed = parseModelResponse(result.responseText);
-    const decision = toLegacyDecision(parsed, input, allowedIds);
-    if (reservation) {
-      await storage.record({
+  for (const provider of providers) {
+    const startedAt = Date.now();
+    let reservation: Awaited<ReturnType<AIStorage["reserve"]>> | null = null;
+    // Daily caps protect the shared Cloudflare allowance only; other
+    // free providers have their own quotas and are not reserved here.
+    if (provider.name === "cloudflare-workers-ai") {
+      try {
+        reservation = await storage.reserve();
+      } catch (error) {
+        if (error instanceof AIUsageLimitError) {
+          try {
+            await storage.recordLimit(input.source, error.scope);
+          } catch {
+            // See safeRecord.
+          }
+          failures.push(`cloudflare:${error.scope}_limit_reached`);
+          continue;
+        }
+        failures.push(`cloudflare:reserve_failed`);
+        continue;
+      }
+    }
+    try {
+      const result = await provider.generate(providerBase);
+      const parsed = parseModelResponse(result.responseText);
+      const decision = toLegacyDecision(parsed, input, allowedIds);
+      await safeRecord({
         source: input.source,
         provider: provider.name,
         model: provider.model,
@@ -200,30 +248,40 @@ export async function generateReceptionistDecision(input: AIOrchestratorInput, s
         promptTokens: result.promptTokens,
         completionTokens: result.completionTokens,
         reportedNeurons: result.reportedNeurons,
-        reservedDateKey: reservation.dateKey,
+        ...(reservation ? { reservedDateKey: reservation.dateKey } : {}),
       });
-    } else {
-      await storage.record({ source: input.source, provider: provider.name, model: provider.model, status: "SUCCESS", responseTimeMs: Date.now() - startedAt });
-    }
-    return { ...decision, sources: sources.filter((source) => decision.sourceChunkIds.includes(source.id)), provider: provider.name, model: provider.model, fallbackReason: null };
-  } catch (error) {
-    const errorCode = error instanceof AIProviderError ? error.code : "invalid_structured_output";
-    if (reservation) {
-      await storage.record({
+      return {
+        ...decision,
+        sources: sources.filter((source) => decision.sourceChunkIds.includes(source.id)),
+        provider: provider.name,
+        model: provider.model,
+        fallbackReason: failures.length ? failures.join(" > ") : null,
+        providerChainFailures: failures,
+      };
+    } catch (error) {
+      const errorCode = error instanceof AIProviderError ? error.code : "invalid_structured_output";
+      failures.push(`${provider.name}:${errorCode}`);
+      await safeRecord({
         source: input.source,
         provider: provider.name,
         model: provider.model,
         status: "ERROR",
         errorCode,
         responseTimeMs: Date.now() - startedAt,
-        reservedDateKey: reservation.dateKey,
+        ...(reservation ? { reservedDateKey: reservation.dateKey } : {}),
       });
-    } else {
-      await storage.record({ source: input.source, provider: provider.name, model: provider.model, status: "ERROR", errorCode, responseTimeMs: Date.now() - startedAt });
     }
-    const { result } = await fallbackResult(input, sources, language, intent);
-    const parsed = parseModelResponse(result.responseText);
-    const decision = toLegacyDecision(parsed, input, allowedIds);
-    return { ...decision, sources: sources.filter((source) => decision.sourceChunkIds.includes(source.id)), provider: "rules", model: null, fallbackReason: errorCode };
   }
+
+  const { result } = await fallbackResult(input, sources, language, intent);
+  const parsed = parseModelResponse(result.responseText);
+  const decision = toLegacyDecision(parsed, input, allowedIds);
+  return {
+    ...decision,
+    sources: sources.filter((source) => decision.sourceChunkIds.includes(source.id)),
+    provider: "rules",
+    model: null,
+    fallbackReason: failures.length ? failures.join(" > ") : "no_provider_configured",
+    providerChainFailures: failures,
+  };
 }

@@ -22,7 +22,7 @@ const tenantRepositories = [
   "lib/services/business-service.ts", "lib/services/dashboard-service.ts", "lib/services/crm-service.ts",
   "lib/services/conversation-service.ts", "lib/services/contact-service.ts", "lib/services/organization-service.ts",
   "lib/ai/services/knowledge-service.ts",
-  "lib/ai/services/retrieval-service.ts", "lib/ai/services/usage-service.ts", "lib/whatsapp/channel-service.ts",
+  "lib/ai/services/retrieval-service.ts", "lib/ai/services/usage-service.ts", "lib/ai/services/ai-provider-settings-service.ts", "lib/whatsapp/channel-service.ts",
 ];
 const tenantEntryPoints = [
   "app/api/businesses/current/route.ts", "app/api/bot-settings/current/route.ts", "app/api/faqs/route.ts",
@@ -39,7 +39,7 @@ const tenantEntryPoints = [
   "app/(app)/dashboard/page.tsx", "app/(app)/conversations/page.tsx", "app/(app)/conversations/[conversationId]/page.tsx", "app/(app)/contacts/page.tsx",
   "app/(app)/leads/page.tsx", "app/(app)/bookings/page.tsx", "app/(app)/settings/knowledge/page.tsx",
   "app/(app)/settings/organization/page.tsx", "app/(app)/settings/team/page.tsx",
-  "app/(app)/settings/whatsapp/page.tsx", "app/(app)/settings/ai-usage/page.tsx",
+  "app/(app)/settings/whatsapp/page.tsx", "app/(app)/settings/ai-usage/page.tsx", "app/api/settings/ai-models/route.ts", "app/(app)/settings/ai-models/page.tsx",
 ];
 
 async function exists(file) {
@@ -103,5 +103,5 @@ if (!retrieval.includes('kc."businessId" = ${context.businessId}') || !retrieval
 for (const error of errors) console.error(error);
 if (errors.length) process.exitCode = 1;
 console.log(`Reviewed global Prisma paths: ${findings.length}`);
-for (const file of findings) console.log(`KNOWN: ${file} — ${knownGlobalAccess.get(file)}`);
+for (const file of findings) console.log(`KNOWN: ${file} â€” ${knownGlobalAccess.get(file)}`);
 console.log(`Verified ${tenantRepositories.length} transaction-bound repositories and ${tenantEntryPoints.length} tenant entry points.`);

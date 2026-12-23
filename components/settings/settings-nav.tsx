@@ -10,6 +10,7 @@ const items = [
   { href: "/settings/holidays", label: "Holidays" },
   { href: "/settings/booking", label: "Booking" },
   { href: "/settings/bot", label: "Bot" },
+  { href: "/settings/ai-models", label: "AI models" },
   { href: "/settings/whatsapp", label: "WhatsApp" },
   { href: "/settings/templates", label: "Templates" },
   { href: "/settings/faq", label: "FAQ" },

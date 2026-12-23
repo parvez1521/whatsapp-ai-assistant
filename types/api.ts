@@ -48,4 +48,5 @@ export type AIConversationDecision = {
   provider?: string;
   model?: string | null;
   fallbackReason?: string | null;
+  providerChainFailures?: string[];
 };

@@ -10,7 +10,7 @@ const guard = path.join(root, "scripts/check-tenant-db-boundaries.mjs");
 describe("tenant database boundary guard", () => {
   it("accepts the reviewed repository", () => {
     const output = execFileSync(process.execPath, [guard], { cwd: root, encoding: "utf8" });
-    expect(output).toContain("Verified 10 transaction-bound repositories");
+    expect(output).toContain("Verified 11 transaction-bound repositories");
     expect(output).toContain("Reviewed global Prisma paths: 10");
   });
 

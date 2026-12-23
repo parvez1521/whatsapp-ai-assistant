@@ -7,7 +7,7 @@ const tenantTables = [
   "KnowledgeDocument", "KnowledgeChunk", "Conversation", "Message", "Lead", "BookingRequest", "BookingAppointment", "AuditLog",
   "AIUsageRecord", "AIUsageCounter", "OutboundMessageJob", "WebhookEvent",
   "AutomationWorkflow", "AutomationWorkflowVersion", "AutomationExecution", "AutomationExecutionStep",
-  "BroadcastCampaign", "BroadcastRecipient", "Contact", "ContactTag", "ContactTagAssignment", "ConversationNote", "ConversationAssignment", "BusinessNotification", "BusinessHoliday", "BusinessScheduleRule", "BusinessScheduleException", "BookingSetting", "OnboardingProgress", "TenantUsageCounter", "WorkflowRecoveryEvent", "DomainEvent",
+  "BroadcastCampaign", "BroadcastRecipient", "AiProviderSetting", "Contact", "ContactTag", "ContactTagAssignment", "ConversationNote", "ConversationAssignment", "BusinessNotification", "BusinessHoliday", "BusinessScheduleRule", "BusinessScheduleException", "BookingSetting", "OnboardingProgress", "TenantUsageCounter", "WorkflowRecoveryEvent", "DomainEvent",
 ];
 const nonTenantTables = ["BetaInviteCode", "RateLimitCounter", "WorkerHeartbeat"];
 const allExpected = [...tenantTables, ...nonTenantTables].sort();
