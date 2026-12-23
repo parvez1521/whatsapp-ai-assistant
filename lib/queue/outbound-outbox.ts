@@ -19,6 +19,8 @@ export async function enqueueOutboundMessage(
     messageId: string;
     idempotencyKey: string;
     payload?: OutboundTemplatePayload | Prisma.InputJsonValue;
+    /** Future time before which the worker must not send (scheduled reminders). */
+    availableAt?: Date;
   },
 ) {
   return tx.outboundMessageJob.create({
@@ -30,6 +32,7 @@ export async function enqueueOutboundMessage(
       messageId: input.messageId,
       idempotencyKey: input.idempotencyKey,
       ...(input.payload !== undefined ? { payload: input.payload as Prisma.InputJsonValue } : {}),
+      ...(input.availableAt ? { availableAt: input.availableAt } : {}),
     },
   });
 }

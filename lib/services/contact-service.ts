@@ -101,3 +101,77 @@ export async function changeContactTag(tx: DatabaseTransaction, context: Pick<Te
   });
   return { contactId: contact.id, tagId: tag.id, assigned: false, changed: deleted.count > 0 };
 }
+
+/** All contacts for CSV export (optionally one tag segment). */
+export async function exportContacts(tx: DatabaseTransaction, context: TenantContext, input: { tagId?: string }) {
+  const rows = await tx.contact.findMany({
+    where: {
+      businessId: context.businessId,
+      ...(input.tagId ? { tagAssignments: { some: { businessId: context.businessId, tagId: input.tagId } } } : {}),
+    },
+    orderBy: [{ name: "asc" }, { phone: "asc" }],
+    take: 5000,
+    select: {
+      name: true, phone: true,
+      tagAssignments: { where: { businessId: context.businessId }, select: { tag: { select: { name: true } } } },
+      conversations: { where: { businessId: context.businessId }, select: { status: true }, orderBy: { lastMessageAt: "desc" }, take: 1 },
+    },
+  });
+  return rows.map((row) => ({
+    name: row.name,
+    phone: row.phone,
+    tags: row.tagAssignments.map((a) => a.tag.name),
+    status: row.conversations[0]?.status ?? "NO_CONVERSATION",
+  }));
+}
+
+/** Tag segments with contact counts, for segment lists/broadcast targeting. */
+export async function listContactSegments(tx: DatabaseTransaction, context: TenantContext) {
+  const [tags, total] = await Promise.all([
+    listContactTags(tx, context),
+    tx.contact.count({ where: { businessId: context.businessId } }),
+  ]);
+  return {
+    totalContacts: total,
+    segments: tags.map((tag) => ({ tagId: tag.id, name: tag.name, color: tag.color, contactCount: tag._count.assignments })),
+  };
+}
+
+/** Import contacts from parsed CSV rows. Existing phones are skipped, tags created on demand. */
+export async function importContacts(
+  tx: DatabaseTransaction,
+  context: TenantContext,
+  rows: Array<{ name: string | null; phone: string; tags: string[] }>,
+) {
+  let imported = 0;
+  let skippedDuplicates = 0;
+  for (const row of rows) {
+    const created = await tx.contact.createMany({
+      data: { businessId: context.businessId, phone: row.phone, name: row.name },
+      skipDuplicates: true,
+    });
+    if (!created.count) { skippedDuplicates += 1; continue; }
+    imported += 1;
+    if (row.tags.length) {
+      const contact = await tx.contact.findUniqueOrThrow({
+        where: { businessId_phone: { businessId: context.businessId, phone: row.phone } },
+        select: { id: true },
+      });
+      for (const tagName of row.tags) {
+        const name = tagName.trim().replace(/\s+/g, " ").slice(0, 48);
+        if (!name) continue;
+        const tag = await tx.contactTag.upsert({
+          where: { businessId_nameNormalized: { businessId: context.businessId, nameNormalized: name.toLowerCase() } },
+          create: { businessId: context.businessId, name, nameNormalized: name.toLowerCase() },
+          update: {},
+          select: { id: true },
+        });
+        await tx.contactTagAssignment.createMany({
+          data: { businessId: context.businessId, contactId: contact.id, tagId: tag.id },
+          skipDuplicates: true,
+        });
+      }
+    }
+  }
+  return { imported, skippedDuplicates };
+}

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BookOpen, CalendarRange, LayoutDashboard, MessageSquare, Settings2, Users, BrainCircuit, ShieldCheck, Workflow } from "lucide-react";
+import { BookOpen, CalendarRange, LayoutDashboard, MessageSquare, Settings2, Users, BrainCircuit, ShieldCheck, Workflow, Megaphone } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { hasPermission, type Permission } from "@/lib/tenant/authorization";
@@ -12,6 +12,7 @@ const items = [
   { href: "/dashboard", icon: LayoutDashboard, label: "Overview", permission: "viewAnalytics" },
   { href: "/conversations", icon: MessageSquare, label: "Chats", permission: "manageConversations" },
   { href: "/contacts", icon: Users, label: "Contacts", permission: "manageConversations" },
+  { href: "/campaigns", icon: Megaphone, label: "Campaigns", permission: "manageConversations" },
   { href: "/leads", icon: Users, label: "Leads", permission: "viewLeads" },
   { href: "/bookings", icon: CalendarRange, label: "Bookings", permission: "viewLeads" },
   { href: "/settings/business", icon: Settings2, label: "Settings", permission: "manageBusinessSettings" },

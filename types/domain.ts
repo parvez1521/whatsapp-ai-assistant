@@ -3,6 +3,9 @@ export type DashboardSummary = {
   leadsCaptured: number;
   bookingRequests: number;
   unansweredMessages: number;
+  trends7d: Array<{ date: string; conversations: number; leads: number; bookings: number }>;
+  trends30d: Array<{ date: string; conversations: number; leads: number; bookings: number }>;
+  aiResolvedPercent30d: number | null;
 };
 
 export type ConversationListItem = {

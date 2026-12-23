@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BookOpen, Building2, CalendarRange, LayoutDashboard, MessageSquare, Settings2, Users, BrainCircuit, Database, ChartNoAxesCombined, ShieldCheck, Workflow, Bell, Sparkles } from "lucide-react";
+import { BookOpen, Building2, CalendarRange, LayoutDashboard, MessageSquare, Settings2, Users, BrainCircuit, Database, ChartNoAxesCombined, ShieldCheck, Workflow, Bell, Sparkles, Megaphone } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
@@ -18,6 +18,7 @@ const navigation = [
   { href: "/conversations", label: "Conversations", icon: MessageSquare, permission: "manageConversations" },
   { href: "/notifications", label: "Notifications", icon: Bell, permission: "manageConversations" },
   { href: "/contacts", label: "Contacts", icon: Users, permission: "manageConversations" },
+  { href: "/campaigns", label: "Campaigns", icon: Megaphone, permission: "manageConversations" },
   { href: "/leads", label: "Leads", icon: Users, permission: "viewLeads" },
   { href: "/bookings", label: "Bookings", icon: CalendarRange, permission: "viewLeads" },
   { href: "/settings/business", label: "Settings", icon: Settings2, permission: "manageBusinessSettings" },

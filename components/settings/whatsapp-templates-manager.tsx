@@ -67,6 +67,8 @@ export function WhatsAppTemplatesManager({
   const [selectedTemplateId, setSelectedTemplateId] = useState(initialTemplates[0]?.id ?? "");
   const [syncing, setSyncing] = useState(false);
   const [previewParams, setPreviewParams] = useState<string[]>([]);
+  const [creating, setCreating] = useState(false);
+  const [draft, setDraft] = useState({ name: "", category: "UTILITY", language: "en_US", bodyText: "", footerText: "", examples: "" });
 
   const selectedTemplate = templates.find((t) => t.id === selectedTemplateId) ?? templates[0] ?? null;
 
@@ -100,6 +102,32 @@ export function WhatsAppTemplatesManager({
     } finally {
       setSyncing(false);
     }
+  }
+
+  async function handleCreate(event: React.FormEvent) {
+    event.preventDefault();
+    if (!selectedChannelId) { toast.error("Select a WhatsApp channel first."); return; }
+    setCreating(true);
+    try {
+      const response = await fetch("/api/settings/whatsapp/templates/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          channelId: selectedChannelId,
+          name: draft.name.trim(),
+          category: draft.category,
+          language: draft.language.trim(),
+          bodyText: draft.bodyText.trim(),
+          footerText: draft.footerText.trim() || undefined,
+          examples: draft.examples.split(",").map((v) => v.trim()).filter(Boolean),
+        }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) { toast.error(payload?.error || "Template creation failed."); return; }
+      toast.success(`Template submitted to Meta (${payload.status}). Approval usually takes minutes to a day.`);
+      setDraft({ name: "", category: "UTILITY", language: "en_US", bodyText: "", footerText: "", examples: "" });
+      await handleSync();
+    } finally { setCreating(false); }
   }
 
   const bodyComp = selectedTemplate?.components.find((c) => c.type?.toUpperCase() === "BODY");
@@ -136,6 +164,36 @@ export function WhatsAppTemplatesManager({
             <RefreshCw className={`mr-2 h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
             {syncing ? "Syncing..." : "Sync templates"}
           </Button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Create a new template</CardTitle>
+          <CardDescription>
+            Submitted to Meta for approval on the selected channel. Use {"{{1}}"}, {"{{2}}"} placeholders in the body and give one example per placeholder.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleCreate} className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1"><Label htmlFor="tpl-name">Name (lowercase_with_underscores)</Label>
+              <Input id="tpl-name" required pattern="[a-z0-9_]+" placeholder="appointment_reminder_v2" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1"><Label htmlFor="tpl-category">Category</Label>
+                <select id="tpl-category" className="h-10 w-full rounded-xl border border-border bg-white px-3 text-sm" value={draft.category} onChange={(e) => setDraft({ ...draft, category: e.target.value })}>
+                  <option value="UTILITY">UTILITY</option><option value="MARKETING">MARKETING</option><option value="AUTHENTICATION">AUTHENTICATION</option>
+                </select></div>
+              <div className="space-y-1"><Label htmlFor="tpl-language">Language</Label>
+                <Input id="tpl-language" required placeholder="en_US" value={draft.language} onChange={(e) => setDraft({ ...draft, language: e.target.value })} /></div>
+            </div>
+            <div className="space-y-1 sm:col-span-2"><Label htmlFor="tpl-body">Body</Label>
+              <textarea id="tpl-body" required maxLength={1024} rows={3} className="w-full rounded-xl border border-border bg-white px-3 py-2 text-sm" placeholder="Hi {{1}}, aapka {{2}} appointment {{3}} ko hai." value={draft.bodyText} onChange={(e) => setDraft({ ...draft, bodyText: e.target.value })} /></div>
+            <div className="space-y-1"><Label htmlFor="tpl-examples">Examples (comma separated, one per placeholder)</Label>
+              <Input id="tpl-examples" placeholder="Rahul, Haircut, kal 6 baje" value={draft.examples} onChange={(e) => setDraft({ ...draft, examples: e.target.value })} /></div>
+            <div className="space-y-1"><Label htmlFor="tpl-footer">Footer (optional)</Label>
+              <Input id="tpl-footer" maxLength={60} placeholder="Reply STOP to opt out" value={draft.footerText} onChange={(e) => setDraft({ ...draft, footerText: e.target.value })} /></div>
+            <div className="sm:col-span-2"><Button type="submit" disabled={creating || !selectedChannelId}>{creating ? "Submitting..." : "Submit to Meta"}</Button></div>
+          </form>
         </CardContent>
       </Card>
 

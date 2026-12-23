@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { ContactRound, Plus, Search, Tag, Trash2 } from "lucide-react";
+import { ContactRound, Download, Plus, Search, Tag, Trash2, Upload } from "lucide-react";
 
 type ContactRow = {
   id: string; name: string | null; phone: string; createdAt: Date; updatedAt: Date;
@@ -27,6 +27,18 @@ export function ContactManager({ initialContacts, initialTags, canManageTags }: 
     const response = await fetch(`/api/contacts?${query.toString()}`);
     if (!response.ok) throw new Error("Could not load contacts.");
     setContacts((await response.json()).contacts);
+  }
+
+  async function importCsv(file: File) {
+    setBusy(true); setNotice("");
+    try {
+      const response = await fetch("/api/contacts/import", { method: "POST", headers: { "content-type": "text/csv" }, body: await file.text() });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error ?? "Import failed.");
+      setNotice(`Imported ${body.imported} contacts, skipped ${body.skippedDuplicates} duplicates, ${body.invalid} invalid rows.`);
+      await refresh();
+    } catch (error) { setNotice(error instanceof Error ? error.message : "Import failed."); }
+    finally { setBusy(false); }
   }
 
   async function createTag(event: React.FormEvent) {
@@ -79,7 +91,12 @@ export function ContactManager({ initialContacts, initialTags, canManageTags }: 
           <option value="">All contacts</option>{tags.map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
         </select>
       </label>
+      <div className="flex gap-2">
+        <a href={`/api/contacts/export${filterTagId ? `?tagId=${filterTagId}` : ""}`} className="inline-flex h-10 items-center gap-2 rounded-md border px-3 text-sm font-medium"><Download className="size-4" />Export CSV</a>
+        {canManageTags && <label className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-md border px-3 text-sm font-medium"><Upload className="size-4" />Import CSV<input type="file" accept=".csv,text/csv" className="sr-only" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; if (file) void importCsv(file); event.target.value = ""; }} /></label>}
+      </div>
     </div>
+    {tags.length > 0 && <p className="text-xs text-muted-foreground">Segments: {tags.map((tag) => `${tag.name} (${tag._count.assignments})`).join(" · ")}</p>}
 
     {canManageTags && <section className="rounded-2xl border bg-white p-4 sm:p-5">
       <div className="mb-3 flex items-center gap-2 text-sm font-semibold"><Tag className="size-4 text-primary" /> Manage business tags</div>

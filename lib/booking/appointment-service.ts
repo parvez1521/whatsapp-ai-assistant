@@ -1,6 +1,7 @@
 import type { BookingAppointment } from "@/generated/prisma/client";
 import type { DatabaseTransaction } from "@/lib/database/client";
 import { createDomainEventNotifications } from "@/lib/services/notification-service";
+import { cancelAppointmentRemindersInTx, scheduleAppointmentRemindersInTx } from "@/lib/booking/appointment-reminders";
 import {
   calculateCandidateSlots,
   formatUtcDateParts,
@@ -270,6 +271,8 @@ export async function confirmAppointmentInTx(
     href: "/bookings",
   });
 
+  await scheduleAppointmentRemindersInTx(tx, context, appointment, now);
+
   return appointment;
 }
 
@@ -322,6 +325,9 @@ export async function rescheduleAppointmentInTx(
     });
   }
 
+  await cancelAppointmentRemindersInTx(tx, context, updated.id);
+  await scheduleAppointmentRemindersInTx(tx, context, updated, now);
+
   return updated;
 }
 
@@ -369,6 +375,8 @@ export async function cancelAppointmentInTx(
     body: `${existing.customerName || existing.customerPhone} appointment was cancelled and the slot was freed.`,
     href: "/bookings",
   });
+
+  await cancelAppointmentRemindersInTx(tx, context, updated.id);
 
   return { appointment: updated, alreadyCancelled: false };
 }

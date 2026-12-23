@@ -6,6 +6,10 @@ export type NormalizedWhatsAppMessage = {
   messageType: string;
   text: string;
   providerTimestamp?: Date;
+  /** Set for non-text inbound (voice note, image, location, ...) that needs a human. */
+  mediaKind?: string;
+  /** Polite acknowledgement to send the customer for mediaKind messages. */
+  ackText?: string;
 };
 
 export type NormalizedWhatsAppStatusUpdate = {

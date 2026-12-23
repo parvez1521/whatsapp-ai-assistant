@@ -8,6 +8,7 @@ import { getWorkerChannelCredential, sendWhatsAppTemplateMessageWithCredential, 
 import { checkTemplateSendEligibility } from "@/lib/whatsapp/template-eligibility";
 import { TemplateParameterError, validateAndBuildTemplateComponents } from "@/lib/whatsapp/template-validator";
 import type { OutboundTemplatePayload } from "@/lib/queue/outbound-outbox";
+import { maybeAutoPauseCampaign } from "@/lib/campaigns/campaign-service";
 import { withWorkerOutboundContext, withWorkerChannelContext, type WorkerLease } from "@/lib/database/worker-tenant-context";
 import type { NormalizedWebhookPayload } from "@/lib/queue/webhook-queue";
 
@@ -199,6 +200,9 @@ async function completeOutbound(claim: OutboundClaim, messageId: string, result:
     const deadLetter = isRetryableProviderError(result.errorCode, result.retryable);
     await tx.message.updateMany({ where, data: { deliveryStatus: "FAILED", metadata: { sendErrorCode: result.errorCode } } });
     await tx.outboundMessageJob.updateMany({ where: { id: claim.id, businessId: context.businessId, status: "PROCESSING", lockedAt: claim.lockedAt }, data: { status: deadLetter ? "DEAD_LETTER" : "FAILED", lockedAt: null, lastErrorCode: result.errorCode } });
+    const failedJob = await tx.outboundMessageJob.findFirst({ where: { id: claim.id, businessId: context.businessId }, select: { idempotencyKey: true } });
+    const campaignMatch = failedJob?.idempotencyKey.match(/^broadcast:([^:]+):/);
+    if (campaignMatch) await maybeAutoPauseCampaign(tx, context, campaignMatch[1]).catch(() => false);
     return "failed" as const;
   });
 }

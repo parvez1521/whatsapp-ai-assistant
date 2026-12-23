@@ -1,6 +1,7 @@
 import type { BookingRequestListItem, ConversationListItem, DashboardSummary, LeadListItem } from "@/types/domain";
 import type { DatabaseTransaction } from "@/lib/database/client";
 import type { TenantContext } from "@/lib/database/tenant-authorization";
+import { aiResolvedPercent, bucketDailySeries } from "@/lib/services/dashboard-trends";
 
 export async function getDashboardSummary(tx: DatabaseTransaction, context: TenantContext): Promise<DashboardSummary> {
   const businessId = context.businessId;
@@ -22,11 +23,32 @@ export async function getDashboardSummary(tx: DatabaseTransaction, context: Tena
     }),
   ]);
 
+  const now = new Date();
+  const since30d = new Date(now.getTime() - 30 * 86_400_000);
+  const [conversationDates, leadDates, bookingDates, aiRepliedRows, handedOver] = await Promise.all([
+    tx.conversation.findMany({ where: { businessId, createdAt: { gte: since30d } }, select: { createdAt: true }, take: 10000 }),
+    tx.lead.findMany({ where: { businessId, createdAt: { gte: since30d } }, select: { createdAt: true }, take: 10000 }),
+    tx.bookingRequest.findMany({ where: { businessId, createdAt: { gte: since30d } }, select: { createdAt: true }, take: 10000 }),
+    tx.message.findMany({
+      where: { businessId, direction: "OUTBOUND", role: "ASSISTANT", createdAt: { gte: since30d } },
+      select: { conversationId: true }, distinct: ["conversationId"], take: 10000,
+    }),
+    tx.conversation.count({ where: { businessId, status: "NEEDS_HUMAN", createdAt: { gte: since30d } } }),
+  ]);
+  const series = {
+    conversations: conversationDates.map((r) => r.createdAt),
+    leads: leadDates.map((r) => r.createdAt),
+    bookings: bookingDates.map((r) => r.createdAt),
+  };
+
   return {
     totalConversations,
     leadsCaptured,
     bookingRequests,
     unansweredMessages,
+    trends7d: bucketDailySeries(series, 7, now),
+    trends30d: bucketDailySeries(series, 30, now),
+    aiResolvedPercent30d: aiResolvedPercent({ aiReplied: aiRepliedRows.length, handedOver }),
   };
 }
 

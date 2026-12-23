@@ -217,6 +217,31 @@ enum WhatsAppTemplateStatus {
   MISSING
 }
 
+enum BroadcastCampaignStatus {
+  DRAFT
+  SCHEDULED
+  SENDING
+  PAUSED
+  COMPLETED
+  CANCELLED
+  FAILED
+}
+
+enum BroadcastAudience {
+  ALL_OPTED_IN
+  TAG
+}
+
+enum BroadcastRecipientStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  SKIPPED
+  CANCELLED
+}
+
 enum NotificationType {
   NEW_LEAD
   NEW_BOOKING_REQUEST
@@ -267,6 +292,8 @@ model Organization {
   notifications          BusinessNotification[]
   workflowRecoveryEvents WorkflowRecoveryEvent[]
   domainEvents           DomainEvent[]
+  broadcastCampaigns     BroadcastCampaign[]
+  broadcastRecipients    BroadcastRecipient[]
 
   @@index([name])
 }
@@ -325,6 +352,8 @@ model Business {
   automationWorkflows     AutomationWorkflow[]
   automationExecutions    AutomationExecution[]
   domainEvents            DomainEvent[]
+  broadcastCampaigns      BroadcastCampaign[]
+  broadcastRecipients     BroadcastRecipient[]
   createdAt               DateTime                 @default(now())
   updatedAt               DateTime                 @updatedAt
 
@@ -524,6 +553,7 @@ model Contact {
   conversations  Conversation[]
   tagAssignments ContactTagAssignment[]
   whatsappOptIns WhatsAppOptIn[]
+  broadcastRecipients BroadcastRecipient[]
   createdAt      DateTime               @default(now())
   updatedAt      DateTime               @updatedAt
 
@@ -1111,4 +1141,52 @@ model AutomationExecutionStep {
 
   @@unique([executionId, nodeId])
   @@index([executionId, startedAt])
+}
+
+
+model BroadcastCampaign {
+  id              String                  @id @default(cuid())
+  organizationId  String
+  organization    Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  businessId      String
+  business        Business                @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  channelId       String
+  templateId      String
+  name            String                  @db.VarChar(200)
+  audience        BroadcastAudience       @default(ALL_OPTED_IN)
+  tagId           String?
+  paramMapping    Json                    @default("[]")
+  status          BroadcastCampaignStatus @default(DRAFT)
+  scheduledAt     DateTime?               @db.Timestamptz(3)
+  startedAt       DateTime?               @db.Timestamptz(3)
+  pausedAt        DateTime?               @db.Timestamptz(3)
+  completedAt     DateTime?               @db.Timestamptz(3)
+  autoPausedReason String?                @db.Text
+  recipients      BroadcastRecipient[]
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+
+  @@unique([businessId, id])
+  @@index([organizationId, businessId, status, createdAt(sort: Desc)])
+}
+
+model BroadcastRecipient {
+  id             String                   @id @default(cuid())
+  organizationId String
+  organization   Organization             @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  businessId     String
+  business       Business                 @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  campaignId     String
+  campaign       BroadcastCampaign        @relation(fields: [businessId, campaignId], references: [businessId, id], onDelete: Cascade)
+  contactId      String?
+  contact        Contact?                 @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  phone          String                   @db.VarChar(40)
+  status         BroadcastRecipientStatus @default(QUEUED)
+  messageId      String?                  @unique
+  skipReason     String?                  @db.VarChar(120)
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+
+  @@unique([campaignId, phone])
+  @@index([businessId, campaignId, status])
 }

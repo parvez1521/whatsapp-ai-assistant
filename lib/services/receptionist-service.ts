@@ -113,6 +113,44 @@ export async function processInboundWhatsAppMessage(message: NormalizedWhatsAppM
     throw error;
   }
   if (!persisted) return "ignored";
+
+  // Non-text inbound (voice note/photo/location/...): acknowledge the customer
+  // and hand over to a human instead of silently dropping it or feeding a
+  // placeholder to the AI.
+  const mediaKind = message.mediaKind;
+  if (mediaKind) {
+    const ackEnabled = business.botSetting?.autoReplyEnabled !== false && !persisted.autoReplyPaused;
+    await withWorkerChannelContext(message.phoneNumberId, async (tx, context) => {
+      const current = await tx.conversation.findFirst({
+        where: { id: persisted!.id, businessId: context.businessId, whatsappChannelId: context.channelId },
+        select: { status: true, statusRevision: true },
+      });
+      if (!current) return;
+      await createDomainEventNotifications(tx, { organizationId: context.organizationId, businessId: context.businessId,
+        conversationId: persisted!.id, eventKey: `media-handover:${message.externalMessageId}`, type: "HUMAN_SUPPORT_REQUESTED",
+        title: "Customer sent a non-text message", body: `A ${mediaKind.replace(/_/g, " ")} needs a human reply.`, href: `/conversations/${persisted!.id}` });
+      if (ackEnabled && message.ackText) {
+        const outbound = await tx.message.create({ data: {
+          businessId: context.businessId, conversationId: persisted!.id, whatsappChannelId: context.channelId,
+          direction: "OUTBOUND", role: "ASSISTANT", messageType: "text", content: message.ackText, deliveryStatus: "PENDING",
+          metadata: { kind: "media_ack", mediaKind, sourceInboundMessageId: message.externalMessageId } as Prisma.InputJsonValue,
+        } });
+        await enqueueOutboundMessage(tx, { organizationId: context.organizationId, businessId: context.businessId, channelId: context.channelId, conversationId: persisted!.id, messageId: outbound.id, idempotencyKey: `media-ack:${context.channelId}:${message.externalMessageId}` });
+      }
+      const changedStatus = current.status !== "NEEDS_HUMAN";
+      const stateUpdate = await tx.conversation.updateMany({
+        where: { id: persisted!.id, businessId: context.businessId, whatsappChannelId: context.channelId, status: current.status, statusRevision: current.statusRevision },
+        data: { status: "NEEDS_HUMAN", ...(changedStatus ? { statusRevision: { increment: 1 } } : {}), unansweredCount: { increment: 1 }, lastMessageAt: new Date() },
+      });
+      if (changedStatus && stateUpdate.count) {
+        const updatedStatus = await tx.conversation.findFirstOrThrow({ where: { id: persisted!.id, businessId: context.businessId }, select: { statusRevision: true } });
+        await recordConversationStatusEvents(tx, context, { conversationId: persisted!.id, previousStatus: current.status, status: "NEEDS_HUMAN",
+          revision: updatedStatus.statusRevision, sourceKind: DomainEventSourceKind.EXTERNAL, handoverReason: "assistant" });
+      }
+    });
+    return "processed";
+  }
+
   if (business.botSetting?.autoReplyEnabled === false || persisted.autoReplyPaused) return "processed";
 
   // The builder augments the existing inbound worker path. A matched workflow owns this event;

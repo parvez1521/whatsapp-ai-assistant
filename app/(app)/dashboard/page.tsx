@@ -2,6 +2,7 @@ import { CalendarRange, MessageSquareText, PhoneCall, TriangleAlert } from "luci
 
 import { ConversationTable } from "@/components/dashboard/conversation-table";
 import { StatCard } from "@/components/dashboard/stat-card";
+import { TrendChart } from "@/components/dashboard/trend-chart";
 import { PageHeader } from "@/components/shared/page-header";
 import { redirect } from "next/navigation";
 import { withTenantContext } from "@/lib/database/tenant-context";
@@ -59,6 +60,8 @@ export default async function DashboardPage() {
           icon={TriangleAlert}
         />
       </div>
+
+      <TrendChart trends7d={summary.trends7d} trends30d={summary.trends30d} aiResolvedPercent30d={summary.aiResolvedPercent30d} />
 
       <ConversationTable conversations={conversations} agents={agents} />
     </div>
