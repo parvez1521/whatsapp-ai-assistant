@@ -9,7 +9,7 @@ import { platformEnvKeys } from "@/lib/ai/services/ai-provider-settings-service"
 import { env } from "@/lib/env";
 import { aiResponseSchema } from "@/lib/ai/schemas/ai-response.schema";
 import { buildSystemPrompt, buildUserPrompt } from "@/lib/ai/prompts/system-prompts";
-import { detectIntent, isGreeting, preferredLanguage } from "@/lib/ai/services/intent-detector";
+import { detectIntent, expectedReplyLanguage, isGreeting } from "@/lib/ai/services/intent-detector";
 import { scoreKnowledgeOverlap, type KnowledgeSource } from "@/lib/ai/services/retrieval-service";
 import type { AIStorage } from "@/lib/ai/services/ai-storage";
 import type { AIProvider, AIProviderInput } from "@/lib/ai/providers/ai-provider.interface";
@@ -59,8 +59,11 @@ function virtualSources(input: AIOrchestratorInput, message: string): KnowledgeS
     content: content!.trim().slice(0, 1800),
     sourceType,
     category: null,
-    score: Math.min(0.95, scoreKnowledgeOverlap(message, `${title} ${content}`) * 0.8),
-  })).filter((source) => source.score >= 0.2);
+    // Business fields are always in the system prompt, so they must always
+    // be citable sources too; a low word-overlap (e.g. Hindi-script query
+    // vs Hinglish facts) must not make a grounded answer look unsupported.
+    score: Math.max(0.2, Math.min(0.95, scoreKnowledgeOverlap(message, `${title} ${content}`) * 0.8)),
+  }));
 }
 
 function parseModelResponse(responseText: string) {
@@ -146,6 +149,125 @@ export function replyAmountsGrounded(replyText: string, factTexts: string[]): bo
   return amounts.every((a) => factAmounts.has(a) || expressionResults.has(a) || [...factAmounts].some((p) => p > 0 && ((a > p && Number.isInteger(a / p) && a / p <= 30) || percents.some((pct) => Math.abs(p * pct / 100 - a) < 1) || [...factAmounts].some((q) => p + q === a || Math.abs(p - q) === a))));
 }
 
+const daySynonyms: Record<string, string[]> = {
+  monday: ["monday", "somvaar", "somvar"], tuesday: ["tuesday", "mangalvaar", "mangalvar"],
+  wednesday: ["wednesday", "budhvaar", "budhvar"], thursday: ["thursday", "guruvaar", "guruvar"],
+  friday: ["friday", "shukravaar", "shukravar"], saturday: ["saturday", "shanivaar", "shanivar"],
+  sunday: ["sunday", "ravivaar", "ravivar"],
+};
+
+/**
+ * Broader grounded rescue: a reply with no cited source is still grounded
+ * when every number in it (price, time, day count, duration) appears in the
+ * facts or the customer's own message, every Rs amount is a listed/derived
+ * price, and every named day appears in the facts. Invented prices, times
+ * or days fail this check and stay blocked.
+ */
+export function replyFactsGrounded(replyText: string, factTexts: string[], customerMessage = ""): boolean {
+  const facts = factTexts.join("\n").toLowerCase();
+  if (!facts.trim()) return false;
+  const amounts = [...replyText.matchAll(/Rs\.?\s*[\d,]+/giu)];
+  if (amounts.length && !replyAmountsGrounded(replyText, factTexts)) return false;
+  const factNumbers = new Set([...facts.matchAll(/\d[\d,]*(?:\.\d+)?/gu)].map((m) => Number(m[0].replace(/,/g, ""))));
+  const customerNumbers = new Set([...customerMessage.matchAll(/\d[\d,]*(?:\.\d+)?/gu)].map((m) => Number(m[0].replace(/,/g, ""))));
+  const replyNumbers = [...replyText.matchAll(/\d[\d,]*(?:\.\d+)?/gu)].map((m) => Number(m[0].replace(/,/g, "")));
+  if (!replyNumbers.length && !amounts.length) return false;
+  const derived = new Set<number>();
+  for (const a of factNumbers) for (const b of factNumbers) { derived.add(a + b); derived.add(Math.abs(a - b)); if (a * b <= 10000000) derived.add(a * b); }
+  if (!replyNumbers.every((n) => factNumbers.has(n) || customerNumbers.has(n) || derived.has(n))) return false;
+  const lower = replyText.toLowerCase();
+  for (const synonyms of Object.values(daySynonyms)) {
+    if (synonyms.some((day) => new RegExp(`\\b${day}\\b`, "iu").test(lower)) && !synonyms.some((day) => facts.includes(day))) return false;
+  }
+  return replyNumbers.some((n) => factNumbers.has(n)) || amounts.length > 0;
+}
+
+const totalAskPattern = /(total|kitna padega|kitna hoga|kitna lagega|kitne ka hoga|dono ka|mila ke|milakar|combined|how much.*total|total.*how much)/iu;
+
+/**
+ * Deterministic total: when the customer asked for a total and the model
+ * listed component prices without summing them, append the computed total.
+ * An "alag alag" (separately) clause is summed on its own; visit charges
+ * that adjust into the bill are excluded.
+ */
+export function appendComponentTotal(replyText: string, customerMessage: string): string {
+  if (!totalAskPattern.test(customerMessage)) return replyText;
+  const amountsIn = (text: string) => [...text.matchAll(/Rs\.?\s*([\d,]+(?:\.\d+)?)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
+  // Monthly total must not swallow a one-time joining fee: when the model's
+  // equation adds it in, append the corrected monthly-only total.
+  if (/\b(monthly|per month|mahine|mahina)\b/iu.test(customerMessage) && /(joining fee|one-time|one time)/iu.test(replyText)) {
+    const joining = replyText.match(/(?:joining fee|one-time[^.?!]{0,30}?fee|one time[^.?!]{0,30}?fee)[^.?!]{0,20}?Rs\.?\s*([\d,]+)/iu);
+    const equation = replyText.match(/([^.?!]*)=\s*(?:total\s*)?Rs\.?\s*([\d,]+)/iu);
+    if (joining && equation) {
+      const joiningAmount = Number(joining[1].replace(/,/g, ""));
+      const statedTotal = Number(equation[2].replace(/,/g, ""));
+      const components = amountsIn(equation[1]);
+      const monthlyComponents = [...components];
+      const joiningIndex = monthlyComponents.indexOf(joiningAmount);
+      if (joiningIndex >= 0) monthlyComponents.splice(joiningIndex, 1);
+      const monthlyTotal = monthlyComponents.reduce((sum, value) => sum + value, 0);
+      if (monthlyComponents.length >= 2 && monthlyTotal > 0 && monthlyTotal !== statedTotal && !amountsIn(replyText).includes(monthlyTotal)) {
+        const english = !/(hai|hoga|padega|lagega|shuru)/iu.test(replyText);
+        const suffix = english
+          ? `Monthly total (excluding the one-time joining fee): ${monthlyComponents.map((c) => `Rs ${c}`).join(" + ")} = Rs ${monthlyTotal}.`
+          : `Monthly total (joining fee ke bina): ${monthlyComponents.map((c) => `Rs ${c}`).join(" + ")} = Rs ${monthlyTotal} hoga.`;
+        return `${replyText.replace(/\s+$/u, "")} ${suffix}`;
+      }
+    }
+  }
+  if (/=\s*(total\s*)?(Rs\.?\s*)?\d/iu.test(replyText) || /\btotal\b[^.?!]{0,20}Rs\.?\s*\d/iu.test(replyText)) return replyText;
+  const clauses = replyText.split(/(?<=[.?!])\s+/u);
+  const alagClause = clauses.find((clause) => /\balag\b/iu.test(clause) && amountsIn(clause).length >= 2);
+  let components: number[];
+  let label: string;
+  if (alagClause) {
+    components = amountsIn(alagClause);
+    label = "Alag alag total";
+  } else {
+    components = clauses
+      .filter((clause) => !(/visit charge/iu.test(clause) && /adjust/iu.test(clause)))
+      .flatMap((clause) => amountsIn(clause));
+    label = "Total";
+  }
+  if (components.length < 2) return replyText;
+  const total = components.reduce((sum, value) => sum + value, 0);
+  if (amountsIn(replyText).includes(total)) return replyText;
+  const starting = /se shuru|starting|starts at/iu.test(replyText);
+  const english = !/(hai|hoga|padega|lagega|shuru)/iu.test(replyText);
+  const suffix = english
+    ? `${label}: ${components.map((c) => `Rs ${c}`).join(" + ")} = Rs ${total}${starting ? " onwards" : ""}.`
+    : `${label}: ${components.map((c) => `Rs ${c}`).join(" + ")} = Rs ${total}${starting ? " se shuru" : ""} hoga.`;
+  return `${replyText.replace(/\s+$/u, "")} ${suffix}`;
+}
+
+const noDiscountClaimPattern = /(koi discount (available )?nahi|discount (available )?nahi (hai|milta|milega|mil sakta)|discount nahi de sakte|no discount|do not offer discounts|does not offer discounts|discounts? (is|are) not available)/iu;
+
+/**
+ * Invented no-discount guard: claiming "koi discount nahi" is only allowed
+ * when the facts actually say so. Otherwise the claim is replaced with a
+ * team-check line; a listed price in the reply is kept.
+ */
+export function stripInventedNoDiscount(replyText: string, factTexts: string[], language: "en" | "hi" | "hinglish"): string {
+  if (!noDiscountClaimPattern.test(replyText)) return replyText;
+  const facts = factTexts.join("\n");
+  if (/(discount|chhoot|offer)/iu.test(facts)) return replyText;
+  const kept = replyText.split(/(?<=[.?!])\s+/u).filter((sentence) => !noDiscountClaimPattern.test(sentence)).join(" ").trim();
+  const teamCheck = language === "en"
+    ? "For any discount or offer, the team will check and confirm."
+    : "Discount ya offer ke liye team check karke confirm karegi.";
+  return kept ? `${kept} ${teamCheck}` : teamCheck;
+}
+
+const hinglishMarkers = new Set(["hai", "hain", "hoga", "hogi", "karegi", "karega", "ghante", "pehle", "baad", "nahi", "nahin", "kya", "kitna", "kitne", "chahiye", "lagega", "milega", "se", "mein", "aur", "ka", "ki", "ke", "baje", "raat", "subah", "shaam", "din"]);
+
+/** True when an English reply was required but the model answered in Hinglish/Hindi. */
+export function replyLanguageMismatch(replyText: string, expected: "en" | "hi" | "hinglish"): boolean {
+  if (expected !== "en") return false;
+  if (/[\u0900-\u097f]/u.test(replyText)) return true;
+  const words = replyText.toLowerCase().match(/[a-z]+/gu) ?? [];
+  return words.filter((word) => hinglishMarkers.has(word)).length >= 2;
+}
+
 export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.parse>, input: AIOrchestratorInput, allowedSourceIds: Set<string>, factTexts: string[] = []) {
   const sourceChunkIds = response.sourceChunkIds.filter((id) => allowedSourceIds.has(id)).slice(0, 8);
   const asksPolicyQuestion = /\?/.test(input.customerMessage) && /\b(charge|kaise|policy|lagega|refund|hoga kya|kar sakte|possible|milega|wapas|kya hoga|cancel)\b/iu.test(input.customerMessage); 
@@ -153,17 +275,36 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
   const declined = !angry && !asksPolicyQuestion && (declinePattern.test(input.customerMessage) || cancelPattern.test(input.customerMessage));
   // "appointment pakka confirm kardo" is a booking-confirmation request, not an outcome-guarantee demand: note the request instead of refusing a guarantee. Explicit guarantee/outcome asks still guard.
   const bookingConfirmAsk = ((bookingNounPattern.test(input.customerMessage) && /\b(confirm|pakka|fix|book)\b/iu.test(input.customerMessage)) || /\b(pakka\s+confirm|confirm\s+(kardo|kar do|kar dijiye|karo|please))\b/iu.test(input.customerMessage)) && !outcomeGuaranteePattern.test(input.customerMessage); 
-  const guaranteeGuard = !angry && !bookingConfirmAsk && guaranteeAskPattern.test(input.customerMessage) && !/guarantee (nahi|nahin)/iu.test(response.replyText) && (sourceChunkIds.length === 0 || /pakka (khatm|hoga|milega|ban)|guarantee (hai|dete hain|de sakte hain)/iu.test(response.replyText) || factualClaimPattern.test(response.replyText));
+  const expectedLanguage = expectedReplyLanguage(input.responseLanguage ?? "AUTO", input.customerMessage);
+  // Asking a price estimate ("surgery me kitna kharcha aayega, pakka batao")
+  // is not an outcome-guarantee demand: answer with the estimate/assessment
+  // path. Explicit guarantee or outcome words still guard.
+  const estimateAsk = /(kitna kharcha|kharcha aayega|estimate|kitna lagega|kitne ka hoga|how much will it cost|cost estimate)/iu.test(input.customerMessage) && !/\b(guarantee|dard|result|rank|weight loss|theek ho|thik ho|cure)\b/iu.test(input.customerMessage);
+  const guaranteeGuard = !angry && !bookingConfirmAsk && !estimateAsk && guaranteeAskPattern.test(input.customerMessage) && !/guarantee (nahi|nahin)/iu.test(response.replyText) && (sourceChunkIds.length === 0 || /pakka (khatm|hoga|milega|ban)|guarantee (hai|dete hain|de sakte hain)/iu.test(response.replyText) || factualClaimPattern.test(response.replyText));
   const cancelling = !asksPolicyQuestion && cancelPattern.test(input.customerMessage);
   const replyWithoutTeamConfirm = response.replyText.replace(/[^.?!]*\bteam\b[^.?!]*\bconfirm (karegi|karega|kar degi|kar dega)\b[^.?!]*/giu, ""); const confirmClaim = !declined && (confirmClaimPattern.test(replyWithoutTeamConfirm) || (bookingConfirmAsk && (guaranteeClaimPattern.test(response.replyText) || guaranteeRefusalPattern.test(response.replyText)))); 
   const requiresGrounding = ["FAQ", "PRICING", "SUPPORT", "OTHER"].includes(response.intent);
-  const unsupportedClaim = !declined && !angry && !guaranteeGuard && requiresGrounding && sourceChunkIds.length === 0 && factualClaimPattern.test(response.replyText) && !replyAmountsGrounded(correctArithmetic(response.replyText), factTexts) && !isGreeting(input.customerMessage); 
+  const unsupportedClaim = !declined && !angry && !guaranteeGuard && requiresGrounding && sourceChunkIds.length === 0 && factualClaimPattern.test(response.replyText) && !replyAmountsGrounded(correctArithmetic(response.replyText), factTexts) && !replyFactsGrounded(correctArithmetic(response.replyText), factTexts, input.customerMessage) && !isGreeting(input.customerMessage);  
   const requiresHandover = angry || guaranteeGuard || unsupportedClaim || cancelling || response.confidence < 0.35 || response.needsHumanFollowUp;
-  const declineReply = response.language === "en" ? "No problem at all. Is there anything else I can help you with?" : "Theek hai, koi baat nahi. Aapko kisi aur cheez me help chahiye?";
-  const bookingRequestReply = response.language === "en" ? "I have noted your appointment request. The team will check availability and confirm with you." : "Aapki appointment request note kar li hai. Team availability check karke aapko confirm karegi.";
-  const angryReply = response.language === "en" ? "I am really sorry for this trouble. I have flagged this for the team on priority; they will look into it and get back to you shortly." : "Maaf kijiye, aapko takleef hui iske liye dil se sorry. Maine ye team ko priority par bhej diya hai, wo jald check karke aapse sampark karegi.";
-  const guaranteeReply = response.language === "en" ? "We cannot honestly guarantee that outcome. The team will check your case and confirm what is realistically possible." : "Is baat ki pakki guarantee hum sach me nahi de sakte. Team aapka case check karke batayegi ki kya realistic possible hai.";
-  const modelEmpatheticPolicy = /(sorry|maaf|khed)/iu.test(response.replyText) && /(wapas|badal|exchange|warranty|estimate|approval|charge|refund|din ke andar|ghante pehle)/iu.test(response.replyText); const replyText = correctArithmetic(angry && !modelEmpatheticPolicy ? angryReply :  declined ? declineReply : guaranteeGuard ? guaranteeReply : unsupportedClaim ? (input.fallbackMessage?.trim() || input.escalationMessage) : confirmClaim ? bookingRequestReply : response.replyText.slice(0, input.maxResponseLength ?? 400));
+  const declineReply = expectedLanguage === "en" ? "No problem at all. Is there anything else I can help you with?" : "Theek hai, koi baat nahi. Aapko kisi aur cheez me help chahiye?";
+  const bookingRequestReply = expectedLanguage === "en" ? "I have noted your appointment request. The team will check availability and confirm with you." : "Aapki appointment request note kar li hai. Team availability check karke aapko confirm karegi.";
+  const angryReply = expectedLanguage === "en" ? "I am really sorry for this trouble. I have flagged this for the team on priority; they will look into it and get back to you shortly." : "Maaf kijiye, aapko takleef hui iske liye dil se sorry. Maine ye team ko priority par bhej diya hai, wo jald check karke aapse sampark karegi.";
+  const guaranteeReply = expectedLanguage === "en" ? "We cannot honestly guarantee that outcome. The team will check your case and confirm what is realistically possible." : "Is baat ki pakki guarantee hum sach me nahi de sakte. Team aapka case check karke batayegi ki kya realistic possible hai.";
+  const estimateReply = expectedLanguage === "en"
+    ? "The exact estimate can only be made after a checkup/assessment. The team will check and confirm the estimate for you."
+    : "Exact kharcha checkup/assessment ke baad hi estimate banega. Team check karke aapko estimate confirm karegi.";
+  const modelEmpatheticPolicy = /(sorry|maaf|khed)/iu.test(response.replyText) && /(wapas|badal|exchange|warranty|estimate|approval|charge|refund|din ke andar|ghante pehle)/iu.test(response.replyText);
+  const modelReply = estimateAsk && guaranteeRefusalPattern.test(response.replyText)
+    ? estimateReply
+    : appendComponentTotal(stripInventedNoDiscount(response.replyText, factTexts, expectedLanguage), input.customerMessage);
+  const maxLength = input.maxResponseLength ?? 400;
+  const summaryAsk = /(summary|recap|final bata|kya note hua|note hua hai|yaad hai)/iu.test(input.customerMessage);
+  const summaryReply = (() => {
+    if (!confirmClaim || !summaryAsk) return bookingRequestReply;
+    const kept = modelReply.split(/(?<=[.?!])\s+/u).filter((sentence) => sentence.trim() && !confirmClaimPattern.test(sentence.replace(/[^.?!]*\bteam\b[^.?!]*\bconfirm (karegi|karega|kar degi|kar dega)\b[^.?!]*/giu, "")));
+    return kept.length ? `${kept.join(" ")} ${bookingRequestReply}` : bookingRequestReply;
+  })();
+  const replyText = correctArithmetic(angry && !modelEmpatheticPolicy ? angryReply : declined ? declineReply : guaranteeGuard ? guaranteeReply : unsupportedClaim ? (input.fallbackMessage?.trim() || input.escalationMessage) : confirmClaim ? summaryReply : modelReply.length <= maxLength || modelReply !== response.replyText ? modelReply : modelReply.slice(0, maxLength));
   const safeLead = !angry && !declined && input.leadCaptureEnabled !== false && response.leadData && (response.intent === "LEAD" || response.intent === "BOOKING") ? { name: response.leadData.name ?? input.customerName ?? null, phone: input.customerPhone, serviceNeeded: response.leadData.serviceNeeded ?? null } : null;
   const safeBooking = !angry && !declined && input.bookingCaptureEnabled !== false && response.bookingData && response.intent === "BOOKING" ? { name: response.bookingData.name ?? input.customerName ?? null, phone: input.customerPhone, serviceRequested: response.bookingData.serviceRequested ?? null, preferredDateText: response.bookingData.preferredDateText ?? null, preferredTimeText: response.bookingData.preferredTimeText ?? null } : null;
   return {
@@ -177,7 +318,7 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
     responseConfidenceAt: new Date().toISOString(),
     reason: declined ? "Customer declined; accepted without repeating the declined offer." : confirmClaim ? "Booking confirmation claim replaced with a request-only reply." : unsupportedClaim ? "No relevant approved business source supported the factual answer." : requiresHandover ? "The assistant flagged this for staff review." : sourceChunkIds.length ? "Answered from approved business information." : "General greeting.",
     intent: angry ? "SUPPORT" as const : declined ? "OTHER" as const : response.intent,
-    selectedLanguage: response.language,
+    selectedLanguage: expectedLanguage,
     sourceChunkIds: declined ? [] : sourceChunkIds,
   };
 }
@@ -213,7 +354,7 @@ async function buildChainProviders(input: AIOrchestratorInput, storage: AIStorag
 }
 
 export async function generateReceptionistDecision(input: AIOrchestratorInput, storage: AIStorage): Promise<AIConversationDecision> {
-  const language = preferredLanguage(input.responseLanguage ?? "AUTO", input.customerMessage);
+  const language = expectedReplyLanguage(input.responseLanguage ?? "AUTO", input.customerMessage);
   const intent = detectIntent(input.customerMessage);
   let retrieved: KnowledgeSource[] = [];
   try {
@@ -223,7 +364,7 @@ export async function generateReceptionistDecision(input: AIOrchestratorInput, s
   }
   const sources = [...virtualSources(input, input.customerMessage), ...retrieved.filter((source) => source.score >= 0.2)]
     .sort((a, b) => b.score - a.score)
-    .slice(0, 5);
+    .slice(0, 8);
   const fallbackMessage = input.fallbackMessage?.trim() || input.escalationMessage;
   const providers = await buildChainProviders(input, storage);
   const history = input.recentMessages.slice(-20).map((message) => ({ role: message.role, content: message.content.slice(0, 800) }));
@@ -266,63 +407,96 @@ export async function generateReceptionistDecision(input: AIOrchestratorInput, s
     }
   };
 
+  const transientError = (code: string) => /(server_error|network_error|timeout|capacity|malformed_response|invalid_structured_output)$/u.test(code);
+  const retryDelayMs = (code: string) => process.env.NODE_ENV === "test" ? 1 : code.endsWith("capacity") ? 1500 : 800;
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const factTexts = [...sources.map((source) => source.content), input.pricingNotes ?? "", input.openingHours ?? "", input.servicesOffered ?? "", input.businessDescription ?? ""];
+
   for (const provider of providers) {
-    const startedAt = Date.now();
-    let reservation: Awaited<ReturnType<AIStorage["reserve"]>> | null = null;
-    // Daily caps protect the shared Cloudflare allowance only; other
-    // free providers have their own quotas and are not reserved here.
-    if (provider.name === "cloudflare-workers-ai") {
-      try {
-        reservation = await storage.reserve();
-      } catch (error) {
-        if (error instanceof AIUsageLimitError) {
-          try {
-            await storage.recordLimit(input.source, error.scope);
-          } catch {
-            // See safeRecord.
+    // One retry with short backoff on transient provider errors (Gemini
+    // server/network, Cloudflare capacity) before falling to the next
+    // provider; rate limits are not retried so quotas are not hammered.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const startedAt = Date.now();
+      let reservation: Awaited<ReturnType<AIStorage["reserve"]>> | null = null;
+      // Daily caps protect the shared Cloudflare allowance only; other
+      // free providers have their own quotas and are not reserved here.
+      if (provider.name === "cloudflare-workers-ai") {
+        try {
+          reservation = await storage.reserve();
+        } catch (error) {
+          if (error instanceof AIUsageLimitError) {
+            try {
+              await storage.recordLimit(input.source, error.scope);
+            } catch {
+              // See safeRecord.
+            }
+            failures.push(`cloudflare:${error.scope}_limit_reached`);
+          } else {
+            failures.push("cloudflare:reserve_failed");
           }
-          failures.push(`cloudflare:${error.scope}_limit_reached`);
+          break;
+        }
+      }
+      try {
+        let result = await provider.generate(providerBase);
+        let parsed = parseModelResponse(result.responseText);
+        if (replyLanguageMismatch(parsed.replyText, language)) {
+          // English-only customer got a Hinglish reply: one strict-language
+          // retry with the same provider, keeping the same facts.
+          try {
+            const retryResult = await provider.generate({
+              ...providerBase,
+              systemPrompt: `${providerBase.systemPrompt}\nSTRICT LANGUAGE: The customer wrote in English only. Your previous reply was in the wrong language. Reply ONLY in English, translating any Hinglish facts. Set language to "en".`,
+            });
+            const retryParsed = parseModelResponse(retryResult.responseText);
+            if (!replyLanguageMismatch(retryParsed.replyText, language)) {
+              result = retryResult;
+              parsed = retryParsed;
+            }
+          } catch {
+            // Keep the original reply if the language retry itself fails.
+          }
+        }
+        const decision = toLegacyDecision(parsed, input, allowedIds, factTexts);
+        await safeRecord({
+          source: input.source,
+          provider: provider.name,
+          model: provider.model,
+          status: "SUCCESS",
+          responseTimeMs: Date.now() - startedAt,
+          promptTokens: result.promptTokens,
+          completionTokens: result.completionTokens,
+          reportedNeurons: result.reportedNeurons,
+          ...(reservation ? { reservedDateKey: reservation.dateKey } : {}),
+        });
+        return {
+          ...decision,
+          sources: sources.filter((source) => decision.sourceChunkIds.includes(source.id)),
+          provider: provider.name,
+          model: provider.model,
+          fallbackReason: failures.length ? failures.join(" > ") : null,
+          providerChainFailures: failures,
+        };
+      } catch (error) {
+        const errorCode = error instanceof AIProviderError ? error.code : "invalid_structured_output";
+        const retryable = error instanceof AIProviderError ? error.retryable : true;
+        await safeRecord({
+          source: input.source,
+          provider: provider.name,
+          model: provider.model,
+          status: "ERROR",
+          errorCode,
+          responseTimeMs: Date.now() - startedAt,
+          ...(reservation ? { reservedDateKey: reservation.dateKey } : {}),
+        });
+        if (attempt === 0 && retryable && transientError(errorCode)) {
+          await sleep(retryDelayMs(errorCode));
           continue;
         }
-        failures.push(`cloudflare:reserve_failed`);
-        continue;
+        failures.push(`${provider.name}:${errorCode}`);
+        break;
       }
-    }
-    try {
-      const result = await provider.generate(providerBase);
-      const parsed = parseModelResponse(result.responseText);
-      const decision = toLegacyDecision(parsed, input, allowedIds, [...sources.map((source) => source.content), input.pricingNotes ?? "", input.openingHours ?? "", input.servicesOffered ?? "", input.businessDescription ?? ""]);
-      await safeRecord({
-        source: input.source,
-        provider: provider.name,
-        model: provider.model,
-        status: "SUCCESS",
-        responseTimeMs: Date.now() - startedAt,
-        promptTokens: result.promptTokens,
-        completionTokens: result.completionTokens,
-        reportedNeurons: result.reportedNeurons,
-        ...(reservation ? { reservedDateKey: reservation.dateKey } : {}),
-      });
-      return {
-        ...decision,
-        sources: sources.filter((source) => decision.sourceChunkIds.includes(source.id)),
-        provider: provider.name,
-        model: provider.model,
-        fallbackReason: failures.length ? failures.join(" > ") : null,
-        providerChainFailures: failures,
-      };
-    } catch (error) {
-      const errorCode = error instanceof AIProviderError ? error.code : "invalid_structured_output";
-      failures.push(`${provider.name}:${errorCode}`);
-      await safeRecord({
-        source: input.source,
-        provider: provider.name,
-        model: provider.model,
-        status: "ERROR",
-        errorCode,
-        responseTimeMs: Date.now() - startedAt,
-        ...(reservation ? { reservedDateKey: reservation.dateKey } : {}),
-      });
     }
   }
 

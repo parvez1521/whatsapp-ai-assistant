@@ -1,6 +1,6 @@
 import type { AIResponse } from "@/lib/ai/schemas/ai-response.schema";
 
-const romanHindi = new Set(["hai", "hain", "kya", "kaise", "kitna", "kitne", "kitni", "chahiye", "karna", "karoge", "mera", "meri", "aap", "mein", "ka", "ki", "ke", "haii"]);
+const romanHindi = new Set(["hai", "hain", "kya", "kaise", "kitna", "kitne", "kitni", "chahiye", "karna", "karoge", "mera", "meri", "aap", "mein", "ka", "ki", "ke", "haii", "nahi", "nahin", "mujhe", "pakka", "batao", "kal", "shaam", "subah", "baje", "wala", "wali", "kardo", "karwaana", "karwana", "milega", "milegi", "lagega", "hoga", "hogi", "theek", "baad", "pehle", "dono", "behenein", "aayengi", "bhi", "aur", "toh", "jayega", "aayega"]);
 
 export function detectLanguage(text: string): "en" | "hi" | "hinglish" {
   const hasDevanagari = /[\u0900-\u097f]/u.test(text);
@@ -28,6 +28,26 @@ export function preferredLanguage(preference: string, text: string): "en" | "hi"
   if (preference === "HINDI") return "hi";
   if (preference === "HINGLISH") return "hinglish";
   return detectLanguage(text);
+}
+
+/** A clearly English-only customer message (no Devanagari, no Roman-Hindi markers). */
+const englishFunctionWords = new Set(["the", "is", "are", "will", "can", "could", "please", "what", "how", "when", "if", "my", "i", "you", "your", "for", "and", "with", "there", "this", "that", "does", "get", "have", "need", "want", "before", "after", "one", "two"]);
+
+export function isEnglishOnly(text: string): boolean {
+  const words = text.toLowerCase().match(/[a-z]+/gu) ?? [];
+  if (words.length < 4 || detectLanguage(text) !== "en") return false;
+  if (words.some((word) => romanHindi.has(word))) return false;
+  return words.filter((word) => englishFunctionWords.has(word)).length >= 2;
+}
+
+/**
+ * Language the reply must use. An English-only customer gets English even
+ * when the business default is Hinglish/AUTO; an explicit owner HINDI or
+ * ENGLISH setting still wins.
+ */
+export function expectedReplyLanguage(preference: string, text: string): "en" | "hi" | "hinglish" {
+  if (preference !== "HINDI" && preference !== "ENGLISH" && isEnglishOnly(text)) return "en";
+  return preferredLanguage(preference, text);
 }
 
 export function detectIntent(text: string): AIResponse["intent"] {
