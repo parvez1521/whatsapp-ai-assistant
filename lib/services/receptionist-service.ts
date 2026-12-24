@@ -160,7 +160,7 @@ export async function processInboundWhatsAppMessage(message: NormalizedWhatsAppM
   if (automation.matched) return "processed";
 
   const recentMessages = await withWorkerChannelContext(message.phoneNumberId, (tx, context) => tx.message.findMany({
-    where: { conversationId: persisted!.id, businessId: context.businessId }, orderBy: { createdAt: "asc" }, take: 12,
+    where: { conversationId: persisted!.id, businessId: context.businessId }, orderBy: { createdAt: "desc" }, take: 24,
   }));
   if (!recentMessages) return "ignored";
   const expected = { organizationId: bootstrap.context.organizationId, businessId: bootstrap.context.businessId };
@@ -180,7 +180,7 @@ export async function processInboundWhatsAppMessage(message: NormalizedWhatsAppM
     leadCaptureEnabled: business.botSetting?.leadCaptureEnabled, bookingCaptureEnabled: business.botSetting?.bookingCaptureEnabled,
     toneOfVoice: business.botSetting?.toneOfVoice,
     escalationMessage: business.botSetting?.escalationMessage ?? "Thanks for your message. A team member will reply shortly.",
-    source: "WHATSAPP", recentMessages: recentMessages.slice(0, -1).map((item) => ({ role: item.role === "CUSTOMER" ? "customer" : "assistant", content: item.content })),
+    source: "WHATSAPP", recentMessages: [...recentMessages].reverse().slice(0, -1).map((item) => ({ role: item.role === "CUSTOMER" ? "customer" as const : "assistant" as const, content: item.content })), // latest 12, chronological, current message excluded
   }, aiStorage);
 
   const completed = await withWorkerChannelContext(message.phoneNumberId, async (tx, context) => {

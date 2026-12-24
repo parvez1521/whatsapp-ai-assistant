@@ -244,9 +244,9 @@ async function executeNodeAction(node: WorkflowNode, input: {
       const business = await loadBusinessInput(tx, context);
       const conversation = await tx.conversation.findFirst({
         where: { id: input.conversationId, businessId: context.businessId, whatsappChannelId: context.channelId, autoReplyPaused: false },
-        include: { messages: { where: { businessId: context.businessId }, orderBy: { createdAt: "asc" }, take: 12 } },
+        include: { messages: { where: { businessId: context.businessId }, orderBy: { createdAt: "desc" }, take: 24 } },
       });
-      return business && conversation ? { business, history: conversation.messages } : null;
+      return business && conversation ? { business, history: [...conversation.messages].reverse() } : null; // latest 12, chronological
     });
     if (!prepared) throw new Error("conversation_not_available");
     const business = prepared.business;

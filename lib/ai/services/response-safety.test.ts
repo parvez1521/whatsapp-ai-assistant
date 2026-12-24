@@ -1,6 +1,6 @@
 ﻿import { describe, expect, it } from "vitest";
 import { aiResponseSchema } from "@/lib/ai/schemas/ai-response.schema";
-import { toLegacyDecision, type AIOrchestratorInput } from "@/lib/ai/services/ai-orchestrator";
+import { correctArithmetic, toLegacyDecision, type AIOrchestratorInput } from "@/lib/ai/services/ai-orchestrator";
 
 const input: AIOrchestratorInput = {
   businessId: "business-a", organizationId: "org-a", businessName: "Shop", businessCategory: "Retail",
@@ -95,4 +95,32 @@ describe("AI response safety", () => {
     const decision = toLegacyDecision(response, { ...input, customerMessage: "Appointment cancel karna hai, charge lagega kya?" }, new Set(["chunk-1"]));
     expect(decision.replyText).toContain("koi charge nahi");
     expect(decision.intent).toBe("FAQ");
-  });});
+  });
+
+  it("corrects a wrong multiplied total in the reply", () => {
+    expect(correctArithmetic("3 x Rs 299 = Rs 887 ho gaya.")).toBe("3 x Rs 299 = Rs 897 ho gaya.");
+    expect(correctArithmetic("3 x Rs 380 + Rs 40 = Rs 1120")).toBe("3 x Rs 380 + Rs 40 = Rs 1180");
+    expect(correctArithmetic("2 x Rs 5500 = Rs 11000")).toBe("2 x Rs 5500 = Rs 11000");
+    expect(correctArithmetic("Haircut Rs 299 hai, kal 6 baje.")).toBe("Haircut Rs 299 hai, kal 6 baje.");
+  });
+
+  it("notes a pakka-confirm appointment request instead of refusing a guarantee", () => {
+    const response = aiResponseSchema.parse({ replyText: "Is baat ki pakki guarantee hum sach me nahi de sakte. Team check karegi.", intent: "BOOKING", confidence: 0.9, needsHumanFollowUp: true, reason: null, leadData: null, bookingData: { serviceRequested: "Haircut", preferredDateText: "Kal", preferredTimeText: "shaam 6 baje" }, sourceChunkIds: ["chunk-1"], language: "hinglish" });
+    const decision = toLegacyDecision(response, { ...input, customerMessage: "kal shaam 6 baje wala mera haircut+beard combo pakka confirm kardo"  }, new Set(["chunk-1"]));
+    expect(decision.replyText).toContain("request note kar li hai");
+    expect(decision.replyText).not.toContain("guarantee");
+    expect(decision.bookingData?.serviceRequested).toBe("Haircut");
+  });
+
+  it("keeps a grounded price plus booking note when customer says pakka confirm", () => {
+    const response = aiResponseSchema.parse({ replyText: "Haircut Rs 299 hai. Aapki request note kar li hai, team availability check karke confirm karegi.", intent: "BOOKING", confidence: 0.9, needsHumanFollowUp: false, reason: null, leadData: null, bookingData: { serviceRequested: "Haircut" }, sourceChunkIds: ["chunk-1"], language: "hinglish" });
+    const decision = toLegacyDecision(response, { ...input, customerMessage: "kal 6 baje appointment pakka confirm kardo" }, new Set(["chunk-1"]));
+    expect(decision.replyText).toContain("Rs 299");
+  });
+
+  it("still refuses an outcome guarantee even with a booking noun", () => {
+    const response = aiResponseSchema.parse({ replyText: "Pakka theek ho jayega, guarantee hai.", intent: "BOOKING", confidence: 0.9, needsHumanFollowUp: false, reason: null, leadData: null, bookingData: null, sourceChunkIds: ["chunk-1"], language: "hinglish" });
+    const decision = toLegacyDecision(response, { ...input, customerMessage: "appointment le raha hu, pakka dard khatm ho jayega na guarantee do" }, new Set(["chunk-1"]));
+    expect(decision.replyText).toContain("guarantee hum sach me nahi de sakte");
+  });
+});

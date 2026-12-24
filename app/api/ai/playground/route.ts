@@ -8,7 +8,7 @@ import { createSessionAIStorage } from "@/lib/ai/services/session-ai-storage";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { env } from "@/lib/env";
 
-const inputSchema = z.object({ message: z.string().trim().min(1).max(3000) });
+const inputSchema = z.object({ message: z.string().trim().min(1).max(3000), history: z.array(z.object({ role: z.enum(["customer", "assistant"]), content: z.string().trim().min(1).max(2000) })).max(24).optional() });
 
 export async function POST(request: Request) {
   const authSession = await getServerSession(authOptions);
@@ -34,7 +34,7 @@ export async function POST(request: Request) {
       responseLanguage: business.botSetting?.responseLanguage, responseStyle: business.botSetting?.responseStyle,
       customInstructions: business.botSetting?.customInstructions, greetingMessage: business.botSetting?.greetingMessage,
       escalationMessage: business.botSetting?.escalationMessage ?? "A team member will help you shortly.", fallbackMessage: business.botSetting?.fallbackMessage,
-      maxResponseLength: business.botSetting?.maxResponseLength, recentMessages: [], source: "PLAYGROUND",
+      maxResponseLength: business.botSetting?.maxResponseLength, recentMessages: parsed.data.history ?? [], source: "PLAYGROUND",
     }, createSessionAIStorage(tenant.value.context));
     return jsonOk({ ...decision, sources: decision.sources?.map(({ id, title, sourceType, category }) => ({ id, title, sourceType, category })) });
   } catch { return jsonError("The AI test could not be completed. Check provider setup and try again.", 503); }

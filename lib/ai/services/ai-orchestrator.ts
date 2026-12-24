@@ -93,24 +93,77 @@ const urgentPattern = /(notice aaya|tension ho rahi|dog bimar|pet bimar|bimar ha
 const guaranteeAskPattern = /\b(guarantee|pakka)\b/iu;
 const factualClaimPattern = /(Rs\.?\s?\d|\b\d[\d,]*\s*(baje|din|ghante|percent|%|kg|litre|mahine|saal)\b|\bcosts?\b[^.]{0,20}\d|\b\d{3,}\b)/iu;
 const cancelPattern = /\bcancel\b/iu;
-const confirmClaimPattern = /\b(appointment|booking|slot|reservation|demo|trial|class|table|room|visit|shoot|order)\b[^.?!]{0,40}\b(confirm|confirmed|pakka|available|mil jayega|mil jayegi|mil jaayega|mil jaayegi|mil sakta hai|mil sakti hai|ho gaya|ho jayega|shuru ho jayega|fix ho gaya|fix karwaya|book ho gaya|book karwaya)\b|\b(confirm|confirmed)\b[^.?!]{0,30}\b(appointment|booking|slot)\b/iu;
+const confirmClaimPattern = /\b(appointment|booking|slot|reservation|demo|trial|class|table|room|visit|shoot|order)\b[^.?!]{0,40}\b(confirm|confirmed|pakka|available|mil jayega|mil jayegi|mil jaayega|mil jaayegi|mil sakta hai|mil sakti hai|attend kar sakta hai|attend kar sakti hai|join kar sakte hain|ho gaya|ho jayega|shuru ho jayega|fix ho gaya|fix karwaya|book ho gaya|book karwaya)\b|\b(confirm|confirmed)\b[^.?!]{0,30}\b(appointment|booking|slot)\b/iu;
+const bookingNounPattern = /\b(appointment|booking|slot|reservation|demo|trial|class|table|room|visit|shoot|order|check-?in|seat)\b/iu;
+const outcomeGuaranteePattern = /\b(dard|result|rank|weight loss|theek ho|thik ho|khatm ho|cure|guarantee)\b/iu;
+const guaranteeClaimPattern = /(guarantee (hai|dete hain|de sakte hain)|pakka (confirm|ho jayega|milega|mil jayega|mil jaayega))/iu;
+const guaranteeRefusalPattern = /(pakki guarantee[^.?!]{0,30}nahi|guarantee[^.?!]{0,30}nahi de sakte)/iu;
 
-export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.parse>, input: AIOrchestratorInput, allowedSourceIds: Set<string>) {
+// Deterministic arithmetic guard: models slip on totals (e.g. 3 x 299 = 887).
+// Any visible "a x b + c = total" calculation in the reply is recomputed and
+// the stated total corrected when it is wrong. Correct math is left untouched.
+export function correctArithmetic(replyText: string): string {
+  return replyText.replace(/(\d[\d,]*(?:\.\d+)?(?:\s*(?:x|\u00d7|\*|\+|-)\s*(?:Rs\.?\s*)?\d[\d,]*(?:\.\d+)?)+)\s*=\s*(Rs\.?\s*)?(\d[\d,]*(?:\.\d+)?)/giu, (match, expr: string, rsPrefix: string | undefined, stated: string) => {
+    const tokens = expr.replace(/,/g, "").match(/\d+(?:\.\d+)?|[x\u00d7*+\-]/giu);
+    if (!tokens || tokens.length < 3 || tokens.length % 2 === 0) return match;
+    const values: number[] = [];
+    const ops: string[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      if (i % 2 === 0) { const value = Number(tokens[i]); if (!Number.isFinite(value)) return match; values.push(value); }
+      else ops.push(tokens[i].toLowerCase());
+    }
+    // Multiplication first, then addition/subtraction left to right.
+    const collapsedValues = [values[0]];
+    const collapsedOps: string[] = [];
+    for (let i = 0; i < ops.length; i += 1) {
+      if (ops[i] === "x" || ops[i] === "\u00d7" || ops[i] === "*") collapsedValues[collapsedValues.length - 1] *= values[i + 1];
+      else { collapsedOps.push(ops[i]); collapsedValues.push(values[i + 1]); }
+    }
+    let result = collapsedValues[0];
+    for (let i = 0; i < collapsedOps.length; i += 1) result = collapsedOps[i] === "+" ? result + collapsedValues[i + 1] : result - collapsedValues[i + 1];
+    const statedNumber = Number(stated.replace(/,/g, ""));
+    if (!Number.isFinite(result) || !Number.isFinite(statedNumber) || Math.abs(result - statedNumber) < 0.5) return match;
+    const corrected = Number.isInteger(result) ? String(result) : result.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+    return `${expr} = ${rsPrefix ?? ""}${corrected}`;
+  });
+}
+
+// Models often answer correctly from supplied facts but forget to cite source IDs.
+// A reply whose every Rs amount is a listed price, a multiple/sum of listed prices,
+// a percent of a listed price, or a verified arithmetic result is grounded anyway.
+export function replyAmountsGrounded(replyText: string, factTexts: string[]): boolean {
+  const amounts = [...replyText.matchAll(/Rs\.?\s*([\d,]+(?:\.\d+)?)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
+  if (!amounts.length) return false;
+  const factAmounts = new Set<number>();
+  for (const text of factTexts) for (const m of text.matchAll(/Rs\.?\s*([\d,]+(?:\.\d+)?)/giu)) factAmounts.add(Number(m[1].replace(/,/g, "")));
+  if (!factAmounts.size) return false;
+  const expressionResults = new Set<number>();
+  for (const m of replyText.matchAll(/(\d[\d,]*(?:\s*(?:x|\u00d7|\*|\+|-)\s*(?:Rs\.?\s*)?\d[\d,]*)+)\s*=\s*(?:Rs\.?\s*)?([\d,]+)/giu)) {
+    const operands = [...m[1].matchAll(/Rs\.?\s*([\d,]+)/giu)].map((x) => Number(x[1].replace(/,/g, "")));
+    if (operands.length && operands.every((o) => factAmounts.has(o))) expressionResults.add(Number(m[2].replace(/,/g, "")));
+  }
+  const percents = [5, 10, 15, 20, 25, 30, 40, 50];
+  return amounts.every((a) => factAmounts.has(a) || expressionResults.has(a) || [...factAmounts].some((p) => p > 0 && ((a > p && Number.isInteger(a / p) && a / p <= 30) || percents.some((pct) => Math.abs(p * pct / 100 - a) < 1) || [...factAmounts].some((q) => p + q === a || Math.abs(p - q) === a))));
+}
+
+export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.parse>, input: AIOrchestratorInput, allowedSourceIds: Set<string>, factTexts: string[] = []) {
   const sourceChunkIds = response.sourceChunkIds.filter((id) => allowedSourceIds.has(id)).slice(0, 8);
-  const asksPolicyQuestion = /\?/.test(input.customerMessage) && /\b(charge|kaise|policy|lagega|refund|hoga kya|kar sakte|possible)\b/iu.test(input.customerMessage);
-  const angry = angryPattern.test(input.customerMessage) || urgentPattern.test(input.customerMessage);
+  const asksPolicyQuestion = /\?/.test(input.customerMessage) && /\b(charge|kaise|policy|lagega|refund|hoga kya|kar sakte|possible|milega|wapas|kya hoga|cancel)\b/iu.test(input.customerMessage); 
+  const strongAngry = /\b(gussa|complaint|legal action|kharab|thanda aaya|order late|aapne galti|bimar pad|chot lagi|dard aur badh)\b/iu.test(input.customerMessage); const angry = strongAngry || urgentPattern.test(input.customerMessage) || (!asksPolicyQuestion && angryPattern.test(input.customerMessage)); 
   const declined = !angry && !asksPolicyQuestion && (declinePattern.test(input.customerMessage) || cancelPattern.test(input.customerMessage));
-  const guaranteeGuard = !angry && guaranteeAskPattern.test(input.customerMessage) && !/guarantee (nahi|nahin)/iu.test(response.replyText) && (sourceChunkIds.length === 0 || /pakka (khatm|hoga|milega|ban)|guarantee (hai|dete hain|de sakte hain)/iu.test(response.replyText) || factualClaimPattern.test(response.replyText));
+  // "appointment pakka confirm kardo" is a booking-confirmation request, not an outcome-guarantee demand: note the request instead of refusing a guarantee. Explicit guarantee/outcome asks still guard.
+  const bookingConfirmAsk = ((bookingNounPattern.test(input.customerMessage) && /\b(confirm|pakka|fix|book)\b/iu.test(input.customerMessage)) || /\b(pakka\s+confirm|confirm\s+(kardo|kar do|kar dijiye|karo|please))\b/iu.test(input.customerMessage)) && !outcomeGuaranteePattern.test(input.customerMessage); 
+  const guaranteeGuard = !angry && !bookingConfirmAsk && guaranteeAskPattern.test(input.customerMessage) && !/guarantee (nahi|nahin)/iu.test(response.replyText) && (sourceChunkIds.length === 0 || /pakka (khatm|hoga|milega|ban)|guarantee (hai|dete hain|de sakte hain)/iu.test(response.replyText) || factualClaimPattern.test(response.replyText));
   const cancelling = !asksPolicyQuestion && cancelPattern.test(input.customerMessage);
-  const confirmClaim = !declined && confirmClaimPattern.test(response.replyText);
+  const replyWithoutTeamConfirm = response.replyText.replace(/[^.?!]*\bteam\b[^.?!]*\bconfirm (karegi|karega|kar degi|kar dega)\b[^.?!]*/giu, ""); const confirmClaim = !declined && (confirmClaimPattern.test(replyWithoutTeamConfirm) || (bookingConfirmAsk && (guaranteeClaimPattern.test(response.replyText) || guaranteeRefusalPattern.test(response.replyText)))); 
   const requiresGrounding = ["FAQ", "PRICING", "SUPPORT", "OTHER"].includes(response.intent);
-  const unsupportedClaim = !declined && !angry && !guaranteeGuard && requiresGrounding && sourceChunkIds.length === 0 && factualClaimPattern.test(response.replyText) && !isGreeting(input.customerMessage);
+  const unsupportedClaim = !declined && !angry && !guaranteeGuard && requiresGrounding && sourceChunkIds.length === 0 && factualClaimPattern.test(response.replyText) && !replyAmountsGrounded(correctArithmetic(response.replyText), factTexts) && !isGreeting(input.customerMessage); 
   const requiresHandover = angry || guaranteeGuard || unsupportedClaim || cancelling || response.confidence < 0.35 || response.needsHumanFollowUp;
   const declineReply = response.language === "en" ? "No problem at all. Is there anything else I can help you with?" : "Theek hai, koi baat nahi. Aapko kisi aur cheez me help chahiye?";
   const bookingRequestReply = response.language === "en" ? "I have noted your appointment request. The team will check availability and confirm with you." : "Aapki appointment request note kar li hai. Team availability check karke aapko confirm karegi.";
   const angryReply = response.language === "en" ? "I am really sorry for this trouble. I have flagged this for the team on priority; they will look into it and get back to you shortly." : "Maaf kijiye, aapko takleef hui iske liye dil se sorry. Maine ye team ko priority par bhej diya hai, wo jald check karke aapse sampark karegi.";
   const guaranteeReply = response.language === "en" ? "We cannot honestly guarantee that outcome. The team will check your case and confirm what is realistically possible." : "Is baat ki pakki guarantee hum sach me nahi de sakte. Team aapka case check karke batayegi ki kya realistic possible hai.";
-  const replyText = angry ? angryReply : declined ? declineReply : guaranteeGuard ? guaranteeReply : unsupportedClaim ? (input.fallbackMessage?.trim() || input.escalationMessage) : confirmClaim ? bookingRequestReply : response.replyText.slice(0, input.maxResponseLength ?? 400);
+  const modelEmpatheticPolicy = /(sorry|maaf|khed)/iu.test(response.replyText) && /(wapas|badal|exchange|warranty|estimate|approval|charge|refund|din ke andar|ghante pehle)/iu.test(response.replyText); const replyText = correctArithmetic(angry && !modelEmpatheticPolicy ? angryReply :  declined ? declineReply : guaranteeGuard ? guaranteeReply : unsupportedClaim ? (input.fallbackMessage?.trim() || input.escalationMessage) : confirmClaim ? bookingRequestReply : response.replyText.slice(0, input.maxResponseLength ?? 400));
   const safeLead = !angry && !declined && input.leadCaptureEnabled !== false && response.leadData && (response.intent === "LEAD" || response.intent === "BOOKING") ? { name: response.leadData.name ?? input.customerName ?? null, phone: input.customerPhone, serviceNeeded: response.leadData.serviceNeeded ?? null } : null;
   const safeBooking = !angry && !declined && input.bookingCaptureEnabled !== false && response.bookingData && response.intent === "BOOKING" ? { name: response.bookingData.name ?? input.customerName ?? null, phone: input.customerPhone, serviceRequested: response.bookingData.serviceRequested ?? null, preferredDateText: response.bookingData.preferredDateText ?? null, preferredTimeText: response.bookingData.preferredTimeText ?? null } : null;
   return {
@@ -173,7 +226,7 @@ export async function generateReceptionistDecision(input: AIOrchestratorInput, s
     .slice(0, 5);
   const fallbackMessage = input.fallbackMessage?.trim() || input.escalationMessage;
   const providers = await buildChainProviders(input, storage);
-  const history = input.recentMessages.slice(-6).map((message) => ({ role: message.role, content: message.content.slice(0, 800) }));
+  const history = input.recentMessages.slice(-20).map((message) => ({ role: message.role, content: message.content.slice(0, 800) }));
   const providerBase: AIProviderInput = {
     systemPrompt: "",
     userPrompt: "",
@@ -238,7 +291,7 @@ export async function generateReceptionistDecision(input: AIOrchestratorInput, s
     try {
       const result = await provider.generate(providerBase);
       const parsed = parseModelResponse(result.responseText);
-      const decision = toLegacyDecision(parsed, input, allowedIds);
+      const decision = toLegacyDecision(parsed, input, allowedIds, [...sources.map((source) => source.content), input.pricingNotes ?? "", input.openingHours ?? "", input.servicesOffered ?? "", input.businessDescription ?? ""]);
       await safeRecord({
         source: input.source,
         provider: provider.name,
@@ -275,7 +328,7 @@ export async function generateReceptionistDecision(input: AIOrchestratorInput, s
 
   const { result } = await fallbackResult(input, sources, language, intent);
   const parsed = parseModelResponse(result.responseText);
-  const decision = toLegacyDecision(parsed, input, allowedIds);
+  const decision = toLegacyDecision(parsed, input, allowedIds, [...sources.map((source) => source.content), input.pricingNotes ?? "", input.openingHours ?? "", input.servicesOffered ?? "", input.businessDescription ?? ""]);
   return {
     ...decision,
     sources: sources.filter((source) => decision.sourceChunkIds.includes(source.id)),
