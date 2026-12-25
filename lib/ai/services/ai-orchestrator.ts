@@ -106,7 +106,15 @@ const guaranteeRefusalPattern = /(pakki guarantee[^.?!]{0,30}nahi|guarantee[^.?!
 // Any visible "a x b + c = total" calculation in the reply is recomputed and
 // the stated total corrected when it is wrong. Correct math is left untouched.
 export function correctArithmetic(replyText: string): string {
-  return replyText.replace(/(\d[\d,]*(?:\.\d+)?(?:\s*(?:x|\u00d7|\*|\+|-)\s*(?:Rs\.?\s*)?\d[\d,]*(?:\.\d+)?)+)\s*=\s*(Rs\.?\s*)?(\d[\d,]*(?:\.\d+)?)/giu, (match, expr: string, rsPrefix: string | undefined, stated: string) => {
+  // Fraction-percent form slips badly ("50/100 * Rs 9900 = Rs 990000"):
+  // recompute p/100 of the base instead of trusting the stated result.
+  replyText = replyText.replace(/(\d+(?:\.\d+)?)\s*\/\s*100\s*(?:x|\u00d7|\*)\s*(Rs\.?\s*)?([\d,]+(?:\.\d+)?)\s*=\s*(Rs\.?\s*)?([\d,]+(?:\.\d+)?)/giu,
+    (match, pct: string, _rs1: string | undefined, base: string, rsPrefix: string | undefined, stated: string) => {
+      const expected = Math.round(Number(pct) / 100 * Number(base.replace(/,/g, "")));
+      if (!Number.isFinite(expected) || Math.abs(expected - Number(stated.replace(/,/g, ""))) <= 1) return match;
+      return `${pct}/100 * Rs ${base} = ${rsPrefix ?? "Rs "}${expected}`;
+    });
+  return replyText.replace(/(?<![\d/])(\d[\d,]*(?:\.\d+)?(?:\s*(?:x|\u00d7|\*|\+|-)\s*(?:Rs\.?\s*)?\d[\d,]*(?:\.\d+)?)+)\s*=\s*(Rs\.?\s*)?(\d[\d,]*(?:\.\d+)?)/giu, (match, expr: string, rsPrefix: string | undefined, stated: string) => {
     const tokens = expr.replace(/,/g, "").match(/\d+(?:\.\d+)?|[x\u00d7*+\-]/giu);
     if (!tokens || tokens.length < 3 || tokens.length % 2 === 0) return match;
     const values: number[] = [];
@@ -129,6 +137,55 @@ export function correctArithmetic(replyText: string): string {
     const corrected = Number.isInteger(result) ? String(result) : result.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
     return `${expr} = ${rsPrefix ?? ""}${corrected}`;
   });
+}
+
+/**
+ * Percent math guard (offline 24 Dec, batch6/10 pattern): small local models
+ * slip on discount/advance percentages, e.g. "Rs 1000 par 10% discount ke
+ * baad Rs 850" or "50% advance = Rs 400" on Rs 1000. When a reply states a
+ * base amount, a percent, and a resulting amount in one sentence, recompute:
+ * discount/off wording -> base*(100-pct)/100, advance/part wording ->
+ * base*pct/100. Only the resulting amount is corrected; correct math and
+ * ambiguous sentences (no discount/advance cue) are left untouched.
+ */
+export function correctPercentMath(replyText: string): string {
+  // Base amount may sit in the previous sentence ("Total Rs 2000 hai. 10%
+  // discount ke baad Rs 1700 padega.") — remember the last lone amount.
+  let previousBase = 0;
+  return replyText.split(/(?<=[.?!])\s+/u).map((sentence) => {
+    // Models write "10 percent" as often as "10%" (T019: Rs 22000 par
+    // 10 percent discount ke baad Rs 19900, sahi Rs 19800).
+    const pct = sentence.match(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/iu);
+    const amounts = [...sentence.matchAll(/Rs\.?\s*([\d,]+(?:\.\d+)?)/giu)];
+    if (!pct) {
+      if (amounts.length === 1) previousBase = Number(amounts[0][1].replace(/,/g, ""));
+      return sentence;
+    }
+    const isDiscount = /(discount|chhoot|off\b|kam ho|ghata)/iu.test(sentence);
+    const isAdvance = /(advance|booking amount|token|pehle dena|half|aadha)/iu.test(sentence);
+    if (!isDiscount && !isAdvance) {
+      if (amounts.length === 1) previousBase = Number(amounts[0][1].replace(/,/g, ""));
+      return sentence;
+    }
+    if (amounts.length < 1 || (amounts.length < 2 && !previousBase)) return sentence;
+    const base = amounts.length >= 2 ? Number(amounts[0][1].replace(/,/g, "")) : previousBase;
+    const stated = Number(amounts[amounts.length - 1][1].replace(/,/g, ""));
+    const percent = Number(pct[1]);
+    if (!(base > 0) || !(percent > 0 && percent < 100) || base === stated) return sentence;
+    // Payable/advance can never exceed the base; a larger last amount means
+    // the sentence order is reversed ("advance Rs 800, total Rs 2000") and
+    // guessing which amount is the base would corrupt a correct reply.
+    if (stated > base) return sentence;
+    const expected = Math.round(isDiscount ? base * (100 - percent) / 100 : base * percent / 100);
+    if (Math.abs(expected - stated) <= 1) return sentence;
+    // A stated amount equal to the discount value itself ("10% discount =
+    // Rs 100 bachat") is also correct; do not "fix" it into the payable.
+    const discountValue = Math.round(base * percent / 100);
+    if (isDiscount && Math.abs(discountValue - stated) <= 1) return sentence;
+    const last = amounts[amounts.length - 1];
+    const start = last.index ?? 0;
+    return `${sentence.slice(0, start)}Rs ${expected}${sentence.slice(start + last[0].length)}`;
+  }).join(" ");
 }
 
 // Models often answer correctly from supplied facts but forget to cite source IDs.
@@ -192,6 +249,14 @@ const totalAskPattern = /(total|kitna padega|kitna hoga|kitna lagega|kitne ka ho
  */
 export function appendComponentTotal(replyText: string, customerMessage: string): string {
   if (!totalAskPattern.test(customerMessage)) return replyText;
+  // Fact-dump reply (T057 rules fallback: "Hours: ... Prices: A Rs 15000,
+  // B Rs 12000, C Rs 8000. Policy: ..."): the listed prices are the whole
+  // catalogue, not the customer's selected items — summing them invents a
+  // wrong total (Rs 35000) on a discount/summary ask.
+  const catalogueMarkers = replyText.match(/(?:^|[.?!]\s)(?:hours|timings?|prices?|policy|address|location)\s*:/giu) ?? [];
+  if (catalogueMarkers.length >= 2) return replyText;
+  // Asking which service they want: never invent a total of all options.
+  if (replyText.includes("?") && serviceChoicePattern.test(replyText)) return replyText;
   const amountsIn = (text: string) => [...text.matchAll(/Rs\.?\s*([\d,]+(?:\.\d+)?)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
   // Monthly total must not swallow a one-time joining fee: when the model's
   // equation adds it in, append the corrected monthly-only total.
@@ -215,7 +280,61 @@ export function appendComponentTotal(replyText: string, customerMessage: string)
       }
     }
   }
-  if (/=\s*(total\s*)?(Rs\.?\s*)?\d/iu.test(replyText) || /\btotal\b[^.?!]{0,20}Rs\.?\s*\d/iu.test(replyText)) return replyText;
+  if (/=\s*(total\s*)?(Rs\.?\s*)?\d/iu.test(replyText) || /\btotal\b\s*(?:hai|hoga|hua|padega|:|=)?\s*Rs\.?\s*\d/iu.test(replyText)) {
+    // Stated-total verification (batch10 T099: extra-zero slip "Rs 990000"):
+    // when the reply lists component prices AND a stated total that does
+    // not equal their sum (and no discount/advance explains the gap),
+    // append the corrected total instead of trusting the stated one.
+    // "Koi discount nahi hai" (T107) is not a discount that explains a gap;
+    // only a real discount/advance/percent does.
+    const gapExplained = /(discount|chhoot|advance|%|percent\b|off\b)/iu.test(
+      replyText.replace(/(koi\s+)?(discount|chhoot)\s+(available\s+)?nahi[^.?!]*/giu, ""),
+    );
+    if (!gapExplained) {
+      // Last "total Rs X" wins: an earlier one is usually the subtotal.
+      const statedMatch = [...replyText.matchAll(/\btotal\b\s*(?:hai|hoga|hua|padega|:|=)?\s*Rs\.?\s*([\d,]+)/giu)].at(-1);
+      if (statedMatch) {
+        const statedTotal = Number(statedMatch[1].replace(/,/g, ""));
+        // Threshold amounts ("Rs 1000 se kam hone par Rs 99 charge") are
+        // conditions, not components.
+        const all = [...replyText.matchAll(/Rs\.?\s*([\d,]+(?:\.\d+)?)/giu)]
+          .filter((m) => !/^\s*(se kam|se zyada|se upar|se adhik|ya usse|or more|or above|or less)/iu.test(replyText.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + 24)))
+          .map((m) => Number(m[1].replace(/,/g, "")));
+        let components = [...all];
+        // Parenthetical breakdown ("total Rs 400 hoga (Rs 100 + Rs 150 +
+        // Rs 50)", T107): those operands are the components, not every
+        // amount in the reply.
+        const paren = replyText.match(/\(([^()]*\+[^()]*)\)/u);
+        const parenAmounts = paren ? amountsIn(paren[1]) : [];
+        if (parenAmounts.length >= 2) components = parenAmounts;
+        const idx = parenAmounts.length >= 2 ? -1 : components.lastIndexOf(statedTotal);
+        if (idx >= 0) components.splice(idx, 1);
+        // Intermediate subtotal (T007: "Rs 500 + Rs 300 = Rs 800 ... Rs 99
+        // charge, total Rs 897"): the subtotal already includes its parts,
+        // so drop the parts and verify subtotal + charges only (899).
+        outer: for (let i = 0; parenAmounts.length < 2 && i < components.length; i += 1) {
+          for (let j = 0; j < components.length; j += 1) {
+            for (let k = j + 1; k < components.length; k += 1) {
+              if (i === j || i === k) continue;
+              if (components[j] + components[k] === components[i]) {
+                components = components.filter((_, n) => n !== j && n !== k);
+                break outer;
+              }
+            }
+          }
+        }
+        const sum = components.reduce((s, v) => s + v, 0);
+        if (components.length >= 2 && sum > 0 && Math.abs(sum - statedTotal) > 1 && !all.includes(sum)) {
+          const english = !/(hai|hoga|padega|lagega|shuru)/iu.test(replyText);
+          const suffix = english
+            ? `Corrected total: ${components.map((c) => `Rs ${c}`).join(" + ")} = Rs ${sum}.`
+            : `Sahi total: ${components.map((c) => `Rs ${c}`).join(" + ")} = Rs ${sum} hoga.`;
+          return `${replyText.replace(/\s+$/u, "")} ${suffix}`;
+        }
+      }
+    }
+    return replyText;
+  }
   const clauses = replyText.split(/(?<=[.?!])\s+/u);
   const alagClause = clauses.find((clause) => /\balag\b/iu.test(clause) && amountsIn(clause).length >= 2);
   let components: number[];
@@ -226,7 +345,11 @@ export function appendComponentTotal(replyText: string, customerMessage: string)
   } else {
     components = clauses
       .filter((clause) => !(/visit charge/iu.test(clause) && /adjust/iu.test(clause)))
-      .flatMap((clause) => amountsIn(clause));
+      .flatMap((clause) => [...clause.matchAll(/Rs\.?\s*([\d,]+(?:\.\d+)?)/giu)]
+        // Thresholds ("Rs 1000 se kam par Rs 99 charge") are conditions,
+        // not components; the charge itself stays.
+        .filter((m) => !/^\s*(se kam|se zyada|se upar|se adhik|ya usse|or more|or above|or less)/iu.test(clause.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + 24)))
+        .map((m) => Number(m[1].replace(/,/g, ""))));
     label = "Total";
   }
   if (components.length < 2) return replyText;
@@ -238,6 +361,45 @@ export function appendComponentTotal(replyText: string, customerMessage: string)
     ? `${label}: ${components.map((c) => `Rs ${c}`).join(" + ")} = Rs ${total}${starting ? " onwards" : ""}.`
     : `${label}: ${components.map((c) => `Rs ${c}`).join(" + ")} = Rs ${total}${starting ? " se shuru" : ""} hoga.`;
   return `${replyText.replace(/\s+$/u, "")} ${suffix}`;
+}
+
+const serviceChoicePattern = /((kaun\s?sa|kaunsa|konsa|kaunsi|which)\b[^.?!]{0,30}\b(service|course|option|plan|package|wala|wali|chahiye|karwana|lena)\b|\b(choose|select|pasand)\b)/iu;
+
+/**
+ * Options-total guard (T008/T020): on a vague "wo wala kitna lagega?" the
+ * model listed every service price, asked which one, then summed ALL
+ * options into a scary "Total: Rs 10000". When the reply asks the customer
+ * to choose a service and a total sentence sums 3+ listed option prices,
+ * that total sentence is removed; the price list and question stay.
+ */
+export function stripOptionsTotal(replyText: string): string {
+  if (!replyText.includes("?") || !serviceChoicePattern.test(replyText)) return replyText;
+  const amountsIn = (text: string) => [...text.matchAll(/Rs\.?\s*([\d,]+(?:\.\d+)?)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
+  const sentences = replyText.split(/(?<=[.?!])\s+/u);
+  const kept = sentences.filter((sentence) => {
+    if (!/\btotal\b/iu.test(sentence)) return true;
+    const amounts = amountsIn(sentence);
+    if (amounts.length < 4) return true;
+    const stated = amounts[amounts.length - 1];
+    const operands = amounts.slice(0, -1);
+    return Math.abs(operands.reduce((s, v) => s + v, 0) - stated) > 1;
+  });
+  return kept.length === sentences.length ? replyText : kept.join(" ").trim();
+}
+
+/**
+ * Length cap without mid-word cuts (T057: "...50 percent advance lag" cut
+ * mid-sentence). Prefer the last full sentence inside the cap; otherwise
+ * cut at the last word boundary and close with a full stop.
+ */
+export function truncateReply(replyText: string, maxLength: number): string {
+  if (replyText.length <= maxLength) return replyText;
+  const window = replyText.slice(0, maxLength);
+  const lastSentenceEnd = Math.max(window.lastIndexOf(". "), window.lastIndexOf("? "), window.lastIndexOf("! "));
+  if (lastSentenceEnd >= maxLength * 0.5) return window.slice(0, lastSentenceEnd + 1).trim();
+  const lastSpace = window.lastIndexOf(" ");
+  const cut = (lastSpace > 0 ? window.slice(0, lastSpace) : window).replace(/[,;:]+$/u, "").trim();
+  return /[.?!]$/u.test(cut) ? cut : `${cut}.`;
 }
 
 const noDiscountClaimPattern = /(koi discount (available )?nahi|discount (available )?nahi (hai|milta|milega|mil sakta)|discount nahi de sakte|no discount|do not offer discounts|does not offer discounts|discounts? (is|are) not available)/iu;
@@ -258,6 +420,171 @@ export function stripInventedNoDiscount(replyText: string, factTexts: string[], 
   return kept ? `${kept} ${teamCheck}` : teamCheck;
 }
 
+/**
+ * Advance amount rescue: customer asks "advance aadha kitna dena hoga?" and
+ * the model replies only "50 percent advance lagta hai" with no amount.
+ * When the most recent assistant message states exactly one total and no
+ * discount (so the base is unambiguous), append the computed advance.
+ */
+export function appendAdvanceAmount(replyText: string, customerMessage: string, recentMessages: Array<{ role: "customer" | "assistant"; content: string }> = []): string {
+  if (!/(advance|aadha|half)/iu.test(customerMessage) || !/(kitna|how much|dena|padega)/iu.test(customerMessage)) return replyText;
+  // Already states an advance amount ("advance Rs 490" / "Rs 490 advance
+  // dena hoga") — but a stated TOTAL near the word advance ("Total Rs 980
+  // hai, 50 percent advance lagta hai") is the base, not the advance.
+  const advanceAmountStated = /advance[^.?!]{0,40}Rs\.?\s*[\d,]+/iu.test(replyText)
+    || [...replyText.matchAll(/Rs\.?\s*[\d,]+[^.?!]{0,20}advance/giu)]
+      .some((m) => !/\btotal\b[^.?!]{0,15}$/iu.test(replyText.slice(Math.max(0, (m.index ?? 0) - 24), m.index ?? 0)));
+  if (advanceAmountStated) return replyText;
+  const pctMatch = replyText.match(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/iu)
+    ?? customerMessage.match(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/iu);
+  const percent = pctMatch ? Number(pctMatch[1]) : /(aadha|half)/iu.test(customerMessage) ? 50 : 0;
+  if (!(percent > 0 && percent < 100)) return replyText;
+  // Sources in order: the current reply itself (model states the total and
+  // the percent but no advance amount), then recent assistant messages.
+  const sources = [replyText, ...recentMessages.filter((m) => m.role === "assistant").map((m) => m.content).reverse()];
+  for (const content of sources) {
+    if (/(discount|chhoot)/iu.test(content)) {
+      if (content === replyText) continue;
+      return replyText;
+    }
+    const totals = [...content.matchAll(/\btotal\b\s*(?:hai|hoga|hua|padega|:|=)?\s*Rs\.?\s*([\d,]+)/giu)];
+    // Equation form ("2 x Rs 350 + Rs 280 = Rs 980") states the total without
+    // the word total next to it; the last equation result is the final one.
+    const equationResults = [...content.matchAll(/=\s*(?:Rs\.?\s*)?([\d,]+)/giu)];
+    const candidates = totals.length
+      ? totals.map((m) => Number(m[1].replace(/,/g, "")))
+      : equationResults.length ? [Number(equationResults[equationResults.length - 1][1].replace(/,/g, ""))] : [];
+    if (!candidates.length) continue;
+    const distinct = new Set(candidates);
+    if (distinct.size !== 1) return replyText;
+    const total = [...distinct][0];
+    if (!(total > 0)) return replyText;
+    const advance = Math.round(total * percent / 100);
+    const english = !/(hai|hoga|padega|lagega|dena)/iu.test(replyText);
+    const suffix = english
+      ? `Advance (${percent}% of Rs ${total}) = Rs ${advance}.`
+      : `Advance (${percent}% of Rs ${total}) = Rs ${advance} dena hoga.`;
+    return `${replyText.replace(/\s+$/u, "")} ${suffix}`;
+  }
+  return replyText;
+}
+
+/**
+ * Echo/duplicate guard (Ollama long chats): small models paste the
+ * customer's own question back as a sentence ("Ab total kitna hua?") or
+ * repeat the same sentence twice. Exact-match echoed sentences and exact
+ * duplicate sentences are removed; anything else is left untouched, and a
+ * reply that would become empty is returned as-is.
+ */
+export function stripEchoAndDuplicates(replyText: string, customerMessage: string): string {
+  const normalize = (text: string) => text.toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/gu, " ").trim();
+  const customer = normalize(customerMessage);
+  const seen = new Set<string>();
+  const kept = replyText.split(/(?<=[.?!])\s+/u).filter((sentence) => {
+    const key = normalize(sentence);
+    if (!key) return false;
+    if (customer.length >= 12 && key === customer) return false;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const out = kept.join(" ").trim();
+  return out ? out : replyText;
+}
+
+const peopleCountWords: Record<string, number> = { do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, panch: 5, two: 2, three: 3, four: 4, five: 5 };
+
+/**
+ * Per-person total rescue: customer asks the total for N people on a
+ * per-person priced service (Goa package per person) and the model repeats
+ * the single-person price/total. Only fires when the facts or reply say
+ * "per person" — rent/room/car prices that do not scale per head are never
+ * multiplied. Already-multiplied replies are left untouched.
+ */
+export function appendPerPersonTotal(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  if (!totalAskPattern.test(customerMessage)) return replyText;
+  if (!/(per person|per head|prati vyakti|per pax)/iu.test(`${factTexts.join("\n")}\n${replyText}`)) return replyText;
+  const numeric = customerMessage.match(/(\d+)\s*(?:log|logo|logon|people|persons|bande|aadmi)\b/iu);
+  const worded = customerMessage.match(/\b(do|teen|char|chaar|paanch|panch|two|three|four|five)\s+(?:log|logo|logon|people|persons|bande|aadmi)\b/iu);
+  const people = numeric ? Number(numeric[1]) : worded ? peopleCountWords[worded[1].toLowerCase()] : 0;
+  if (!(people >= 2 && people <= 50)) return replyText;
+  const amounts = [...replyText.matchAll(/Rs\.?\s*([\d,]+(?:\.\d+)?)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
+  if (!amounts.length) return replyText;
+  const statedTotals = [...replyText.matchAll(/\btotal\b\s*(?:hai|hoga|hua|padega|:|=)?\s*Rs\.?\s*([\d,]+)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
+  const perPerson = replyText.match(/Rs\.?\s*([\d,]+)[^.?!]{0,20}per person/iu) ?? replyText.match(/per person[^.?!]{0,20}Rs\.?\s*([\d,]+)/iu);
+  const single = perPerson ? Number(perPerson[1].replace(/,/g, "")) : statedTotals.length ? statedTotals[statedTotals.length - 1] : amounts.length === 1 ? amounts[0] : 0;
+  if (!(single > 0)) return replyText;
+  const total = single * people;
+  if (amounts.includes(total)) return replyText;
+  const english = !/(hai|hoga|padega|lagega|logo|logon)/iu.test(`${replyText} ${customerMessage}`);
+  const suffix = english
+    ? `For ${people} people: ${people} x Rs ${single} = Rs ${total}.`
+    : `${people} logo ka total: ${people} x Rs ${single} = Rs ${total} hoga.`;
+  return `${replyText.replace(/\s+$/u, "")} ${suffix}`;
+}
+
+
+/**
+ * Delivery wording guard (T097/T112/T119): models say "extra charge Rs 0
+ * lagta hai" or "delivery free hai kyunki total Rs 6000 se zyada nahi hai"
+ * — the free outcome is right (total above the free limit) but the reason
+ * reads backwards and confuses customers. Only rewrite when a stated total
+ * is actually above the mentioned limit; a genuinely below-limit total is
+ * left for the model/team, never declared free here.
+ */
+export function normalizeDeliveryWording(replyText: string): string {
+  let out = replyText.replace(
+    /\b(extra|delivery)\s+charge\s+Rs\.?\s*0\s+(lagta hai|lagega|lag jayega)\b/giu,
+    "$1 charge nahi lagega (Rs 0)",
+  );
+  const totalMatch = [...out.matchAll(/\btotal\b\s*(?:hai|hoga|hua|padega|:|=)?\s*Rs\.?\s*([\d,]+)/giu)].at(-1)
+    ?? out.match(/Rs\.?\s*([\d,]+)\s*(?:se|ke upar|total)/iu);
+  const total = totalMatch ? Number(totalMatch[1].replace(/,/g, "")) : 0;
+  if (total > 1000) {
+    out = out.split(/(?<=[.?!])\s+/u).map((sentence) => {
+      if (!/(delivery|extra charge)/iu.test(sentence) || !/\bfree\b/iu.test(sentence)) return sentence;
+      if (!/(zyada nahi|usse zyada nahi|se kam|under\b|below\b|limit se (kam|neeche))/iu.test(sentence)) return sentence;
+      const english = !/(hai|hoga|lagega|kyunki)/iu.test(sentence);
+      return english
+        ? `Delivery is free because the total Rs ${total} is above the free-delivery limit.`
+        : `Delivery charge nahi lagega, total Rs ${total} free-delivery limit se upar hai.`;
+    }).join(" ");
+  }
+  return out;
+}
+
+/**
+ * Cancel-charge amount rescue (T104/T116): customer states the price and
+ * asks "5 ghante pehle cancel par kitna katega aur kitna wapas milega?",
+ * model repeats only "50% charge lagta hai" (or defers to team) with no
+ * amount. When the percent is in the reply or the policy facts, append the
+ * computed charge/refund on the customer-stated price. No percent source,
+ * no guess; already-stated amounts are left untouched.
+ */
+export function appendCancelChargeAmount(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  if (!/cancel/iu.test(customerMessage) || !/(katega|kat jayega|wapas|refund|charge)/iu.test(customerMessage)) return replyText;
+  const priceMatch = customerMessage.match(/price\s+Rs\.?\s*([\d,]+)/iu) ?? customerMessage.match(/Rs\.?\s*([\d,]+)/iu);
+  if (!priceMatch) return replyText;
+  const price = Number(priceMatch[1].replace(/,/g, ""));
+  if (!(price > 0)) return replyText;
+  const pctFrom = (text: string) => {
+    const m = text.match(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)[^.?!]{0,30}(?:charge|katega|kat)/iu)
+      ?? text.match(/(?:charge|katega)[^.?!]{0,30}?(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/iu);
+    return m ? Number(m[1]) : 0;
+  };
+  const percent = pctFrom(replyText) || pctFrom(factTexts.join("\n"));
+  if (!(percent > 0 && percent < 100)) return replyText;
+  const charge = Math.round(price * percent / 100);
+  const refund = price - charge;
+  const amounts = [...replyText.matchAll(/Rs\.?\s*([\d,]+)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
+  if (amounts.includes(charge) && amounts.includes(refund)) return replyText;
+  const english = !/(hai|hoga|katega|wapas|milega|ghante)/iu.test(`${replyText} ${customerMessage}`);
+  const suffix = english
+    ? `That is ${percent}% of Rs ${price} = Rs ${charge} charged, and Rs ${refund} refunded.`
+    : `Matlab Rs ${price} ka ${percent}% = Rs ${charge} katega, baaki Rs ${refund} wapas milega.`;
+  return `${replyText.replace(/\s+$/u, "")} ${suffix}`;
+}
+
 const hinglishMarkers = new Set(["hai", "hain", "hoga", "hogi", "karegi", "karega", "ghante", "pehle", "baad", "nahi", "nahin", "kya", "kitna", "kitne", "chahiye", "lagega", "milega", "se", "mein", "aur", "ka", "ki", "ke", "baje", "raat", "subah", "shaam", "din"]);
 
 /** True when an English reply was required but the model answered in Hinglish/Hindi. */
@@ -270,9 +597,16 @@ export function replyLanguageMismatch(replyText: string, expected: "en" | "hi" |
 
 export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.parse>, input: AIOrchestratorInput, allowedSourceIds: Set<string>, factTexts: string[] = []) {
   const sourceChunkIds = response.sourceChunkIds.filter((id) => allowedSourceIds.has(id)).slice(0, 8);
-  const asksPolicyQuestion = /\?/.test(input.customerMessage) && /\b(charge|kaise|policy|lagega|refund|hoga kya|kar sakte|possible|milega|wapas|kya hoga|cancel)\b/iu.test(input.customerMessage); 
-  const strongAngry = /\b(gussa|complaint|legal action|kharab|thanda aaya|order late|aapne galti|bimar pad|chot lagi|dard aur badh)\b/iu.test(input.customerMessage); const angry = strongAngry || urgentPattern.test(input.customerMessage) || (!asksPolicyQuestion && angryPattern.test(input.customerMessage)); 
-  const declined = !angry && !asksPolicyQuestion && (declinePattern.test(input.customerMessage) || cancelPattern.test(input.customerMessage));
+  const asksPolicyQuestion = (/\?/.test(input.customerMessage) && /\b(charge|kaise|policy|lagega|refund|hoga kya|kar sakte|possible|milega|wapas|kya hoga|cancel)\b/iu.test(input.customerMessage)) || /\b(cancel|refund|reschedule)\b[^.?!]{0,25}\bpolicy\b|\bpolicy\b[^.?!]{0,25}\b(cancel|refund|reschedule)\b/iu.test(input.customerMessage);
+  const strongAngry = /\b(gussa|complaint|legal action|kharab|thanda aaya|order late|aapne galti|bimar pad|chot lagi|dard aur badh)\b/iu.test(input.customerMessage); const angry = strongAngry || urgentPattern.test(input.customerMessage) || (!asksPolicyQuestion && angryPattern.test(input.customerMessage));
+  // A summary/final-recall ask, a cancel-policy ask, "purani wali cancel samjho"
+  // (dropping an old detail) or "cancel mat karo" (keep the booking) is NOT a
+  // decline, and "estimate nahi chahiye, exact batao" still asks a question:
+  // only a refusal with no question/request in it counts as declined.
+  const asksSummaryOrFinal = /\b(summary|summarise|summarize|recap|final kya|yaad hai)\b/iu.test(input.customerMessage);
+  const cancelKeepContext = /\bcancel\b[^.?!]{0,30}\b(samjho|mat karo|mat karna|nahi karna|nahi karo|policy)\b|\b(purani|purana|old)\b[^.?!]{0,50}\bcancel\b/iu.test(input.customerMessage);
+  const hasQuestionOrAsk = /\?|\b(batao|bata do|bata dijiye|kitna|kitne|kitni|price|exact|summary|final|kaise|kab|kahan|kaha)\b/iu.test(input.customerMessage);
+  const declined = !angry && !asksPolicyQuestion && !asksSummaryOrFinal && !cancelKeepContext && (cancelPattern.test(input.customerMessage) || (declinePattern.test(input.customerMessage) && !hasQuestionOrAsk));
   // "appointment pakka confirm kardo" is a booking-confirmation request, not an outcome-guarantee demand: note the request instead of refusing a guarantee. Explicit guarantee/outcome asks still guard.
   const bookingConfirmAsk = ((bookingNounPattern.test(input.customerMessage) && /\b(confirm|pakka|fix|book)\b/iu.test(input.customerMessage)) || /\b(pakka\s+confirm|confirm\s+(kardo|kar do|kar dijiye|karo|please))\b/iu.test(input.customerMessage)) && !outcomeGuaranteePattern.test(input.customerMessage); 
   const expectedLanguage = expectedReplyLanguage(input.responseLanguage ?? "AUTO", input.customerMessage);
@@ -281,7 +615,7 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
   // path. Explicit guarantee or outcome words still guard.
   const estimateAsk = /(kitna kharcha|kharcha aayega|estimate|kitna lagega|kitne ka hoga|how much will it cost|cost estimate)/iu.test(input.customerMessage) && !/\b(guarantee|dard|result|rank|weight loss|theek ho|thik ho|cure)\b/iu.test(input.customerMessage);
   const guaranteeGuard = !angry && !bookingConfirmAsk && !estimateAsk && guaranteeAskPattern.test(input.customerMessage) && !/guarantee (nahi|nahin)/iu.test(response.replyText) && (sourceChunkIds.length === 0 || /pakka (khatm|hoga|milega|ban)|guarantee (hai|dete hain|de sakte hain)/iu.test(response.replyText) || factualClaimPattern.test(response.replyText));
-  const cancelling = !asksPolicyQuestion && cancelPattern.test(input.customerMessage);
+  const cancelling = !asksPolicyQuestion && !asksSummaryOrFinal && !cancelKeepContext && cancelPattern.test(input.customerMessage);
   const replyWithoutTeamConfirm = response.replyText.replace(/[^.?!]*\bteam\b[^.?!]*\bconfirm (karegi|karega|kar degi|kar dega)\b[^.?!]*/giu, ""); const confirmClaim = !declined && (confirmClaimPattern.test(replyWithoutTeamConfirm) || (bookingConfirmAsk && (guaranteeClaimPattern.test(response.replyText) || guaranteeRefusalPattern.test(response.replyText)))); 
   const requiresGrounding = ["FAQ", "PRICING", "SUPPORT", "OTHER"].includes(response.intent);
   const unsupportedClaim = !declined && !angry && !guaranteeGuard && requiresGrounding && sourceChunkIds.length === 0 && factualClaimPattern.test(response.replyText) && !replyAmountsGrounded(correctArithmetic(response.replyText), factTexts) && !replyFactsGrounded(correctArithmetic(response.replyText), factTexts, input.customerMessage) && !isGreeting(input.customerMessage);  
@@ -294,9 +628,20 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
     ? "The exact estimate can only be made after a checkup/assessment. The team will check and confirm the estimate for you."
     : "Exact kharcha checkup/assessment ke baad hi estimate banega. Team check karke aapko estimate confirm karegi.";
   const modelEmpatheticPolicy = /(sorry|maaf|khed)/iu.test(response.replyText) && /(wapas|badal|exchange|warranty|estimate|approval|charge|refund|din ke andar|ghante pehle)/iu.test(response.replyText);
-  const modelReply = estimateAsk && guaranteeRefusalPattern.test(response.replyText)
+  const baseModelReply = estimateAsk && guaranteeRefusalPattern.test(response.replyText)
     ? estimateReply
-    : appendComponentTotal(stripInventedNoDiscount(response.replyText, factTexts, expectedLanguage), input.customerMessage);
+    : appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(response.replyText, input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts);
+  // Payment rescue: models sometimes claim "payment ki jankari nahi hai" even
+  // when the facts state the payment methods. Answer with the fact sentence.
+  const paymentAsk = /\b(payment|upi|paytm|gpay|phonepe|card se|cash)\b/iu.test(input.customerMessage);
+  const paymentFactSentence = paymentAsk && !/\bupi\b/iu.test(baseModelReply)
+    ? factTexts.join(" ").split(/(?<=[.।])\s+/u).map((s) => s.trim()).find((s) => /\bupi\b/iu.test(s) && s.length <= 200)
+    : undefined;
+  const modelReply = paymentFactSentence
+    ? (/(jankari nahi|jaankari nahi|nahi hai|not available|no information|team jald|team.*bata degi)/iu.test(baseModelReply)
+      ? (expectedLanguage === "en" ? `Yes, payment is accepted. ${paymentFactSentence}` : `Haan, payment ho jayega. ${paymentFactSentence}`)
+      : `${baseModelReply} ${paymentFactSentence}`)
+    : baseModelReply;
   const maxLength = input.maxResponseLength ?? 400;
   const summaryAsk = /(summary|recap|final bata|kya note hua|note hua hai|yaad hai)/iu.test(input.customerMessage);
   const summaryReply = (() => {
@@ -304,7 +649,7 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
     const kept = modelReply.split(/(?<=[.?!])\s+/u).filter((sentence) => sentence.trim() && !confirmClaimPattern.test(sentence.replace(/[^.?!]*\bteam\b[^.?!]*\bconfirm (karegi|karega|kar degi|kar dega)\b[^.?!]*/giu, "")));
     return kept.length ? `${kept.join(" ")} ${bookingRequestReply}` : bookingRequestReply;
   })();
-  const replyText = correctArithmetic(angry && !modelEmpatheticPolicy ? angryReply : declined ? declineReply : guaranteeGuard ? guaranteeReply : unsupportedClaim ? (input.fallbackMessage?.trim() || input.escalationMessage) : confirmClaim ? summaryReply : modelReply.length <= maxLength || modelReply !== response.replyText ? modelReply : modelReply.slice(0, maxLength));
+  const replyText = correctPercentMath(correctArithmetic(angry && !modelEmpatheticPolicy ? angryReply : declined ? declineReply : guaranteeGuard ? guaranteeReply : unsupportedClaim ? (input.fallbackMessage?.trim() || input.escalationMessage) : confirmClaim ? summaryReply : modelReply.length <= maxLength || modelReply !== response.replyText ? modelReply : truncateReply(modelReply, maxLength)));
   const safeLead = !angry && !declined && input.leadCaptureEnabled !== false && response.leadData && (response.intent === "LEAD" || response.intent === "BOOKING") ? { name: response.leadData.name ?? input.customerName ?? null, phone: input.customerPhone, serviceNeeded: response.leadData.serviceNeeded ?? null } : null;
   const safeBooking = !angry && !declined && input.bookingCaptureEnabled !== false && response.bookingData && response.intent === "BOOKING" ? { name: response.bookingData.name ?? input.customerName ?? null, phone: input.customerPhone, serviceRequested: response.bookingData.serviceRequested ?? null, preferredDateText: response.bookingData.preferredDateText ?? null, preferredTimeText: response.bookingData.preferredTimeText ?? null } : null;
   return {
@@ -330,7 +675,9 @@ function instantiateChainProvider(entry: ProviderChainEntry): AIProvider {
   return new OpenAICompatibleProvider({
     providerId: entry.provider,
     model: entry.model,
-    baseUrl: info?.baseUrl ?? "",
+    baseUrl: entry.provider === "ollama" ? (process.env.OLLAMA_BASE_URL?.trim() || info?.baseUrl || "") : (info?.baseUrl ?? ""),
+    // Local CPU inference is slow; cloud providers keep the 20s default.
+    timeoutMs: entry.provider === "ollama" ? 180_000 : undefined,
     apiKey: entry.apiKey ?? "",
   });
 }

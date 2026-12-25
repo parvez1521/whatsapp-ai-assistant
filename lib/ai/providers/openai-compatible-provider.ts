@@ -91,6 +91,10 @@ export class OpenAICompatibleProvider implements AIProvider {
           // JSON (seen in the Cloudflare Gemma/GPT-OSS benchmark).
           max_tokens: Math.max(1024, input.maxOutputTokens),
           ...(withJsonFormat ? { response_format: { type: "json_object" } } : {}),
+          // Local Qwen models think by default and can spend the whole
+          // token budget (and minutes of CPU) before answering; the
+          // receptionist reply does not need chain-of-thought.
+          ...(this.name === "ollama" ? { reasoning_effort: "none" } : {}),
         }),
         signal: AbortSignal.timeout(this.timeoutMs),
         cache: "no-store",
@@ -104,7 +108,10 @@ export class OpenAICompatibleProvider implements AIProvider {
   }
 
   async generate(input: AIProviderInput): Promise<AIProviderResult> {
-    if (!this.apiKey.trim() || !this.model.trim() || !/^https:\/\//.test(this.baseUrl)) {
+    // HTTPS everywhere, except a local Ollama endpoint on this machine /
+    // Docker host, which only serves plain HTTP.
+    const localHttp = /^http:\/\/(localhost|127\.0\.0\.1|host\.docker\.internal)(:\d+)?(\/|$)/.test(this.baseUrl);
+    if (!this.apiKey.trim() || !this.model.trim() || !(/^https:\/\//.test(this.baseUrl) || localHttp)) {
       throw new AIProviderError(`${this.name}_configuration_missing`, false);
     }
     let response = await this.request(input, true);

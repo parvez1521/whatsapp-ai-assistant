@@ -90,6 +90,27 @@ export const FREE_MODEL_CATALOG: FreeProviderInfo[] = [
     ],
   },
   {
+    id: "ollama",
+    label: "Ollama (local, free)",
+    // Local OpenAI-compatible endpoint. From Docker the host is
+    // host.docker.internal; OLLAMA_BASE_URL can override at runtime.
+    baseUrl: "http://host.docker.internal:11434/v1",
+    priority: 35,
+    envKeyName: "OLLAMA_API_KEY",
+    signupUrl: "https://ollama.com/download",
+    freeLimitSummary: "Unlimited local (your own PC/GPU), no API key needed",
+    warnings: [
+      "Runs on your own computer: replies stop when that computer or Ollama is off, and CPU-only replies can be slow. Customer messages stay on your machine. Any non-empty key value works (Ollama ignores it).",
+    ],
+    // Only enters the chain when explicitly enabled in Settings.
+    defaultDisabled: true,
+    models: [
+      { id: "qwen3.5:9b", label: "Qwen3.5 9B (Ollama local)", freeLimit: "Unlimited local" },
+      { id: "qwen3.5:4b-q4_K_M", label: "Qwen3.5 4B (Ollama local, fast)", freeLimit: "Unlimited local" },
+      { id: "mimo-v2.6:9b-q4_K_M", label: "MiMo v2.6 9B (Ollama local)", freeLimit: "Unlimited local" },
+      { id: "qwen3.5:2b", label: "Qwen3.5 2B (Ollama local, fastest)", freeLimit: "Unlimited local" },
+    ],
+  },  {
     id: "openrouter",
     label: "OpenRouter",
     baseUrl: "https://openrouter.ai/api/v1",

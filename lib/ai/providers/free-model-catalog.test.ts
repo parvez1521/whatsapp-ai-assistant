@@ -13,6 +13,7 @@ describe("free model catalog", () => {
       "gemini",
       "groq",
       "cloudflare",
+      "ollama",
       "openrouter",
       "sambanova",
       "cerebras",
@@ -24,7 +25,8 @@ describe("free model catalog", () => {
       expect(provider.models.length).toBeGreaterThan(0);
       expect(new Set(provider.models.map((model) => model.id)).size).toBe(provider.models.length);
       expect(provider.signupUrl).toMatch(/^https:\/\//);
-      if (provider.id !== "cloudflare") expect(provider.baseUrl).toMatch(/^https:\/\//);
+      if (provider.id === "ollama") expect(provider.baseUrl).toMatch(/^http:\/\/host\.docker\.internal/);
+      else if (provider.id !== "cloudflare") expect(provider.baseUrl).toMatch(/^https:\/\//);
     }
   });
 
@@ -40,6 +42,8 @@ describe("free model catalog", () => {
     expect(isCatalogModel("sambanova", "gemma-4-31B-it")).toBe(true);
     expect(getFreeProvider("cerebras")?.warnings.join(" ")).toMatch(/trial-only/i);
     expect(getFreeProvider("nvidia")?.defaultDisabled).toBe(true);
+    expect(getFreeProvider("ollama")?.defaultDisabled).toBe(true);
+    expect(isCatalogModel("ollama", "qwen3.5:9b")).toBe(true);
     expect(getFreeProvider("nvidia")?.warnings.join(" ")).toMatch(/trial\/evaluation only/i);
     expect(isCatalogModel("mistral", "anything")).toBe(false);
     expect(isCatalogModel("gemini", "not-a-model")).toBe(false);
