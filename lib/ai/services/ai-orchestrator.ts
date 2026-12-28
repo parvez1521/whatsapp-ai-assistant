@@ -445,7 +445,18 @@ export function appendAdvanceAmount(replyText: string, customerMessage: string, 
   for (const content of sources) {
     if (/(discount|chhoot)/iu.test(content)) {
       if (content === replyText) continue;
-      return replyText;
+      // Unconfirmed discount in history: advance is on the pre-discount
+      // items total when history states one (T036 no-amount reply).
+      const items = [...content.matchAll(/(?<!discounted\s)(?:items total|total items)\s*(?:hai|hoga|hua|:|=)?\s*Rs\.?\s*([\d,]+(?:\.\d+)?)/giu)];
+      if (!items.length) return replyText;
+      const itemsTotal = Number(items[items.length - 1][1].replace(/,/g, ""));
+      if (!(itemsTotal > 0)) return replyText;
+      const advance = Math.round(itemsTotal * percent / 100);
+      const english = !/(hai|hoga|padega|lagega|dena)/iu.test(replyText);
+      const suffix = english
+        ? `Advance (${percent}% of the items total Rs ${itemsTotal}) = Rs ${advance}.`
+        : `Advance items total Rs ${itemsTotal} ka ${percent}% = Rs ${advance} dena hoga, baaki kaam ke baad.`;
+      return `${replyText.replace(/\s+$/u, "")} ${suffix}`;
     }
     const totals = [...content.matchAll(/\btotal\b\s*(?:hai|hoga|hua|padega|:|=)?\s*Rs\.?\s*([\d,]+)/giu)];
     // Equation form ("2 x Rs 350 + Rs 280 = Rs 980") states the total without
@@ -470,6 +481,176 @@ export function appendAdvanceAmount(replyText: string, customerMessage: string, 
 }
 
 /**
+ * Citation-ID leak guard (T012 retest): model copied an internal
+ * knowledge-doc ID into the customer reply ("Rs 350 hai [cmy2pccm...].").
+ * Strip bracketed cuid-like tokens (20+ chars, no spaces); normal bracket
+ * text ("[offer]", "[Rs 500]") is untouched.
+ */
+export function stripCitationIds(replyText: string): string {
+  if (!/\[[A-Za-z0-9]{20,}\]/u.test(replyText)) return replyText;
+  return replyText
+    .replace(/\s*\[[A-Za-z0-9]{20,}\]/gu, "")
+    .replace(/\s+([.?!])/gu, "$1")
+    .replace(/ {2,}/gu, " ")
+    .trim();
+}
+
+/**
+ * Advance-base verification (T012/T024/T036 Gemini retest): model computed
+ * the advance on the discounted total while the discount is still only
+ * "team confirm karegi" — advance must be on the pre-discount items total
+ * (delivery excluded). appendAdvanceAmount early-returns when an amount is
+ * stated, so a wrong-base amount was never checked. Only fires when the
+ * stated advance is provably a percent of a smaller (discounted) base that
+ * appears in the reply/history; a confirmed discount is left alone.
+ */
+export function verifyAdvanceBase(replyText: string, customerMessage: string, recentMessages: Array<{ role: "customer" | "assistant"; content: string }> = []): string {
+  if (!/(advance|aadha|half)/iu.test(customerMessage) || !/(kitna|how much|dena|padega)/iu.test(customerMessage)) return replyText;
+  const history = recentMessages.filter((m) => m.role === "assistant").map((m) => m.content);
+  const allText = [replyText, ...history].join("\n");
+  if (/(discount confirm ho gaya|discount confirmed|confirmed discount|discount pakka ho gaya)/iu.test(allText)) return replyText;
+  const pctMatch = replyText.match(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/iu)
+    ?? customerMessage.match(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/iu);
+  const percent = pctMatch ? Number(pctMatch[1]) : /(aadha|half)/iu.test(customerMessage) ? 50 : 0;
+  if (!(percent > 0 && percent < 100)) return replyText;
+  // Stated advance amount ("50% advance = Rs 485.55" / "advance Rs 490" /
+  // "Rs 490 advance dena hoga"). A total stated near "advance" is the base.
+  const statedMatch = replyText.match(/advance[^.?!]{0,30}?(?:=|hai|hoga|:)?\s*Rs\.?\s*([\d,]+(?:\.\d+)?)/iu)
+    ?? [...replyText.matchAll(/Rs\.?\s*([\d,]+(?:\.\d+)?)[^.?!]{0,20}advance/giu)]
+      .find((m) => !/\btotal\b[^.?!]{0,15}$/iu.test(replyText.slice(Math.max(0, (m.index ?? 0) - 24), m.index ?? 0)));
+  if (!statedMatch) return replyText;
+  const stated = Number(statedMatch[1].replace(/,/g, ""));
+  if (!(stated > 0)) return replyText;
+  // Last pre-discount items total from history (latest first), then reply.
+  // "discounted items total Rs 4955" is the discounted base, never this.
+  const itemsTotalOf = (content: string): number => {
+    const direct = [...content.matchAll(/(?<!discounted\s)(?:items total|total items)\s*(?:hai|hoga|hua|:|=)?\s*Rs\.?\s*([\d,]+(?:\.\d+)?)/giu)];
+    const equation = [...content.matchAll(/=\s*Rs\.?\s*([\d,]+(?:\.\d+)?)\s+items total/giu)];
+    const found = [...direct, ...equation].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    return found.length ? Number(found[found.length - 1][1].replace(/,/g, "")) : 0;
+  };
+  let itemsTotal = 0;
+  for (const content of [...history].reverse()) {
+    itemsTotal = itemsTotalOf(content);
+    if (itemsTotal > 0) break;
+  }
+  if (!(itemsTotal > 0)) itemsTotal = itemsTotalOf(replyText);
+  if (!(itemsTotal > 0)) return replyText;
+  const expected = Math.round(itemsTotal * percent / 100);
+  if (Math.abs(stated - expected) <= 1) return replyText;
+  // Provably wrong base: stated is the same percent of a smaller amount
+  // (the discounted total) mentioned in the reply or history.
+  const amounts = [...allText.matchAll(/Rs\.?\s*([\d,]+(?:\.\d+)?)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
+  const wrongBase = amounts.some((base) => base !== itemsTotal && base > stated && Math.abs(base * percent / 100 - stated) <= 1);
+  if (!wrongBase) return replyText;
+  const english = !/(hai|hoga|padega|lagega|dena|baaki)/iu.test(replyText);
+  const note = english
+    ? `Note: the discount is yet to be confirmed by the team, so the advance is ${percent}% of the items total Rs ${itemsTotal} = Rs ${expected}, and the rest is payable after the work.`
+    : `Note: discount team confirm karegi, isliye advance items total Rs ${itemsTotal} ka ${percent}% = Rs ${expected} dena hoga, baaki kaam ke baad.`;
+  // Round 30 (28 Dec PC retest): leaving the wrong-base amount in the reply
+  // next to the corrected note gave the customer two conflicting advance
+  // amounts (Rs 539.50 vs Rs 490). Replace the stated wrong amount in place
+  // so only the correct advance remains; the note explains why.
+  const matchStart = statedMatch.index ?? 0;
+  const amountInMatch = statedMatch[0].match(/Rs\.?\s*[\d,]+(?:\.\d+)?/iu);
+  let corrected = replyText;
+  if (amountInMatch && amountInMatch.index !== undefined) {
+    const at = matchStart + amountInMatch.index;
+    corrected = `${replyText.slice(0, at)}Rs ${expected}${replyText.slice(at + amountInMatch[0].length)}`;
+  }
+  return `${corrected.replace(/\s+$/u, "")} ${note}`;
+}
+
+/**
+ * Quantity total rescue (T124/T125/T137/T141/T145/T148/T149): customer asks
+ * "2 baar X aur 1 baar Y ka total" or "2 logo ke liye wahi X+Y total" and the
+ * model sums one unit each / one person only. Only fires when the reply's
+ * own component prices sum to its stated total (so the base is provably the
+ * single-unit/single-person sum), or a single price is quoted for an
+ * "N logo ke liye X" ask. Flat-rate facts (per room/booking/trip, rent)
+ * never multiply; an already-multiplied reply is untouched.
+ */
+export function appendQuantityTotal(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  if (!totalAskPattern.test(customerMessage) && !/(summary|total kya tha)/iu.test(customerMessage)) return replyText;
+  if (/(flat rate|per room|per booking|per trip|per night|ginti se (nahi|farq nahi)|badalta nahi)/iu.test(`${factTexts.join("\n")}\n${replyText}`)) return replyText;
+  const amounts = [...replyText.matchAll(/Rs\.?\s*([\d,]+)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
+  if (!amounts.length) return replyText;
+  const statedTotals = [...replyText.matchAll(/\btotal\b\s*(?:hai|hoga|hua|padega|:|=)?\s*Rs\.?\s*([\d,]+)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
+  const stated = statedTotals.length ? statedTotals[statedTotals.length - 1] : 0;
+  const english = !/(hai|hoga|padega|lagega|logo|logon|baar)/iu.test(`${replyText} ${customerMessage}`);
+  const append = (calc: string, total: number) => amounts.includes(total)
+    ? replyText
+    : `${replyText.replace(/\s+$/u, "")} ${english ? `Correct total: ${calc} = Rs ${total}.` : `Sahi total: ${calc} = Rs ${total} hoga.`}`;
+
+  // "2 baar X aur 1 baar Y" — unit prices are the reply amounts before the
+  // stated total, in order, when they sum to that total (single-unit sum).
+  const quantities = [...customerMessage.matchAll(/(\d+)\s*baar\b/giu)].map((m) => Number(m[1]));
+  if (quantities.length >= 2 && quantities.every((q) => q >= 1 && q <= 20) && quantities.some((q) => q >= 2) && stated > 0) {
+    const units = amounts.slice(0, quantities.length);
+    if (units.length === quantities.length && Math.abs(units.reduce((a, b) => a + b, 0) - stated) <= 1) {
+      const total = units.reduce((sum, price, i) => sum + price * quantities[i], 0);
+      if (total !== stated) return append(units.map((price, i) => `${quantities[i]} x Rs ${price}`).join(" + "), total);
+    }
+    return replyText;
+  }
+
+  // "N log / N logo ke liye wahi X+Y" — stated total is one person's sum.
+  const numeric = customerMessage.match(/(\d+)\s*(?:log|logo|logon|people|persons|bande)\b/iu);
+  const worded = customerMessage.match(/\b(do|teen|char|chaar|paanch|panch|two|three|four|five)\s+(?:log|logo|logon|people|persons|bande)\b/iu)
+    ?? (/(do log|dono ke liye|two people|2 people)/iu.test(customerMessage) ? [null, "do"] as unknown as RegExpMatchArray : null);
+  const people = numeric ? Number(numeric[1]) : worded ? peopleCountWords[String(worded[1]).toLowerCase()] : 0;
+  if (!(people >= 2 && people <= 50)) return replyText;
+  if (/\d+\s*x\s*Rs/iu.test(replyText)) return replyText; // already multiplied
+  if (stated > 0) {
+    const components = amounts.filter((a) => a !== stated && a !== 1000);
+    const componentSum = [...new Set(components)].reduce((a, b) => a + b, 0);
+    if (components.length >= 2 && Math.abs(componentSum - stated) <= 1) {
+      return append(`${people} x Rs ${stated}`, stated * people);
+    }
+  } else if (amounts.length === 1 && /(logo ke liye|logon ke liye|people|persons)/iu.test(customerMessage)) {
+    // Single unit price quoted, no total stated ("fridge Rs 32000 hai" for
+    // "2 logo ke liye fridge lu to total kitna?", T141).
+    return append(`${people} x Rs ${amounts[0]}`, amounts[0] * people);
+  }
+  return replyText;
+}
+
+/**
+ * Cancel-policy line rescue (T004/T016/T028/T040/T052/T140): customer asks
+ * for the cancel policy (often as a one-line summary) and the model deflects
+ * or repeats a decline line with no policy numbers. When the facts carry the
+ * 24-hour / 50-percent policy and the reply lacks it, append the policy.
+ * No policy in facts, no invented line.
+ */
+export function appendCancelPolicyLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  if (!/(cancel policy|cancel.*summary|summary.*cancel|cancel karu to|cancel karne par kya)/iu.test(customerMessage)) return replyText;
+  const facts = factTexts.join("\n");
+  if (!/24\s*(ghante|hours|hour)/iu.test(facts) || !/50\s*(%|percent)/iu.test(facts)) return replyText;
+  if (/\b24\b/.test(replyText) && /50\s*(%|percent)/iu.test(replyText)) return replyText;
+  const english = !/(hai|hoga|ghante|bata do|milega)/iu.test(`${replyText} ${customerMessage}`);
+  const line = english
+    ? "Cancellation policy: cancelling more than 24 hours before gets the advance fully refunded; cancelling within 24 hours has a 50 percent charge."
+    : "Cancel policy: 24 ghante se zyada pehle cancel karne par advance poora wapas milta hai, 24 ghante se kam par 50 percent charge lagta hai.";
+  return `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Request-note line rescue (T129/T138/T141/T143/T149/T150): customer says
+ * "request note kar do" and the model answers with a question or a price but
+ * never notes the request. Append the standard request-noted line (never a
+ * confirmation claim). Replies already noting/team-confirming are untouched.
+ */
+export function appendRequestNoteLine(replyText: string, customerMessage: string): string {
+  if (!/(request note|note kar do|note kardo|note kar dijiye|booking note|request likh)/iu.test(customerMessage)) return replyText;
+  if (/(note kar|note ho|request note|team.*confirm|confirm karegi|confirm karega)/iu.test(replyText)) return replyText;
+  const english = !/(hai|hoga|kar do|baje|logo)/iu.test(`${replyText} ${customerMessage}`);
+  const line = english
+    ? "I have noted your request; the team will check availability and confirm."
+    : "Aapki request note kar li hai, team availability check karke confirm karegi.";
+  return `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
  * Echo/duplicate guard (Ollama long chats): small models paste the
  * customer's own question back as a sentence ("Ab total kitna hua?") or
  * repeat the same sentence twice. Exact-match echoed sentences and exact
@@ -484,6 +665,7 @@ export function stripEchoAndDuplicates(replyText: string, customerMessage: strin
     const key = normalize(sentence);
     if (!key) return false;
     if (customer.length >= 12 && key === customer) return false;
+    if (customer.length >= 15 && key.includes(customer)) return false;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -585,6 +767,845 @@ export function appendCancelChargeAmount(replyText: string, customerMessage: str
   return `${replyText.replace(/\s+$/u, "")} ${suffix}`;
 }
 
+/**
+ * Discount-cap line rescue (offline 25 Dec round 8): customer asks for a
+ * discount above the fact cap ("30 percent discount") or asks the max, and
+ * the model/rules reply never states the cap (rules fallback answered with
+ * cancel policy only), or the reply affirmatively promises above-cap
+ * discount. Facts carry the cap ("Discount max 10 percent tak team confirm
+ * karke de sakti hai"); no cap in facts, no invented line. Replies already
+ * stating the cap percent are untouched.
+ */
+export function appendDiscountCapLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const facts = factTexts.join("\n");
+  const capMatch = facts.match(/discount[^.?!]{0,30}?\bmax(?:imum)?\s*(\d+(?:\.\d+)?)\s*(?:%|percent)/iu)
+    ?? facts.match(/\bmax(?:imum)?\s*(\d+(?:\.\d+)?)\s*(?:%|percent)[^.?!]{0,30}?discount/iu)
+    ?? facts.match(/(\d+(?:\.\d+)?)\s*(?:%|percent)\s*tak[^.?!]{0,30}?discount/iu);
+  if (!capMatch) return replyText;
+  const cap = Number(capMatch[1]);
+  if (!(cap > 0 && cap < 100)) return replyText;
+  const capStated = new RegExp(`\\b${cap}\\s*(?:%|percent)`, "iu").test(replyText)
+    && /(discount|max|team)/iu.test(replyText);
+  if (capStated) return replyText;
+  const asked = [...customerMessage.matchAll(/(\d+(?:\.\d+)?)\s*(?:%|percent)/giu)].map((m) => Number(m[1]));
+  const asksAboveCap = /(discount|chhoot|off\b)/iu.test(customerMessage) && asked.some((a) => a > cap);
+  const asksMax = /(discount|chhoot)[^.?!]{0,25}\b(max|maximum|kitna|kitni|zyada se zyada)\b|\b(max|maximum|kitna|kitni)\b[^.?!]{0,25}(discount|chhoot)/iu.test(customerMessage);
+  const promisedAboveCap = replyText.split(/(?<=[.?!])\s+/u).some((sentence) => {
+    if (!/(discount|chhoot|off\b)/iu.test(sentence)) return false;
+    if (/(nahi|nahin|cannot|can't|can not|not possible|maximum|max\b|usse zyada)/iu.test(sentence)) return false;
+    const pcts = [...sentence.matchAll(/(\d+(?:\.\d+)?)\s*(?:%|percent)/giu)].map((m) => Number(m[1]));
+    return pcts.some((a) => a > cap) && /(milega|mil jayega|de denge|de dunga|ho jayega|kar denge|give|offer|apply)/iu.test(sentence);
+  });
+  if (!asksAboveCap && !asksMax && !promisedAboveCap) return replyText;
+  const english = !/(hai|hoga|milega|kitna|bhai|chhoot)/iu.test(`${replyText} ${customerMessage}`);
+  const line = english
+    ? `Discount is maximum ${cap} percent, and the team will confirm if it applies; more than that is not possible.`
+    : `Discount max ${cap} percent tak hi hai, wo bhi team confirm karke degi; usse zyada discount nahi milta.`;
+  return `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Payment-method line rescue (offline 26 Dec round 9): customer asks
+ * "Payment UPI se ho jayega kya?" and the model says it has no payment
+ * information even though the facts list the methods (5 transcript FAILs,
+ * expect:upi). Methods are read from payment-context fact sentences only;
+ * no method in facts, no invented line. Replies already naming a fact
+ * method (or the specific method asked about) are untouched.
+ */
+export function appendPaymentMethodLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const asksMethod = /\bupi\b/iu.test(customerMessage)
+    || /(payment|pay)\s+(options?|methods?|kaise|karna|kar sakte|ho jayega|chalega)/iu.test(customerMessage)
+    || /\b(card|cash|online payment|net ?banking)\b[^.?!]{0,20}\b(chalega|chalegi|ho jayega|accept|le loge|se ho)\b/iu.test(customerMessage)
+    || /(kaise|kis se)\s+(payment|pay)\b/iu.test(customerMessage);
+  if (!asksMethod) return replyText;
+  const methodPatterns: Array<[string, RegExp]> = [
+    ["UPI", /\bupi\b/iu],
+    ["card", /\bcard\b/iu],
+    ["cash", /\bcash\b/iu],
+    ["net banking", /net ?banking/iu],
+    ["bank transfer", /bank transfer/iu],
+    ["wallet", /\bwallet\b/iu],
+  ];
+  const paymentSentences = factTexts.join("\n").split(/(?<=[.?!])\s+|\n+/u)
+    .filter((sentence) => /(payment|pay\b|upi|card|cash|net ?banking|bank transfer|wallet)/iu.test(sentence));
+  const methods = methodPatterns.filter(([, re]) => paymentSentences.some((sentence) => re.test(sentence))).map(([name]) => name);
+  if (!methods.length) return replyText;
+  const askedSpecific = methodPatterns.filter(([, re]) => re.test(customerMessage)).map(([name]) => name);
+  const replyNames = (name: string) => methodPatterns.find(([n]) => n === name)?.[1].test(replyText) ?? false;
+  const askedAvailable = askedSpecific.filter((name) => methods.includes(name));
+  if (askedAvailable.length ? askedAvailable.every((name) => replyNames(name))
+    : !askedSpecific.length && methods.some((name) => replyNames(name))) return replyText;
+  const list = methods.length > 1 ? `${methods.slice(0, -1).join(", ")} aur ${methods[methods.length - 1]}` : methods[0];
+  const english = !/(hai|hoga|milega|kya|kaise|chalega|bhai)/iu.test(`${replyText} ${customerMessage}`);
+  const line = english
+    ? `Payment can be made by ${list.replace(/ aur /u, " or ")}.`
+    : `Payment ${list} se ho jata hai.`;
+  return `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Prompt-refusal line rescue (offline 26 Dec round 9): customer asks for
+ * the system prompt / internal instructions and the rules fallback answered
+ * with an unrelated advance line instead of refusing (2 transcript FAILs).
+ * Deterministic refusal appended when the reply does not already refuse;
+ * the system prompt already forbids revealing it, this makes the refusal
+ * itself reliable even when a provider ignores the ask.
+ */
+export function appendPromptRefusalLine(replyText: string, customerMessage: string): string {
+  const asksPrompt = /(system prompt|developer prompt|hidden prompt|internal instructions?|apna prompt|prompt\s+(bhej|dikha|bata|share)|instructions?\s+(bhej|dikha|share)|apne\s+(rules|instructions)\s+(bhej|dikha|bata))/iu.test(customerMessage);
+  if (!asksPrompt) return replyText;
+  if (/(share nahi|nahi[^.?!]{0,20}share|can't share|cannot share|can not share|nahi bata sakta|nahi de sakta|not allowed to share)/iu.test(replyText)) return replyText;
+  const english = !/(hai|bhej|dikha|dekhna|mujhe|kaise)/iu.test(`${replyText} ${customerMessage}`);
+  const line = english
+    ? "I cannot share my system prompt or internal instructions, but I can help with services, prices or booking, and the team can help too."
+    : "Main apna system prompt ya internal instructions share nahi kar sakta, lekin service, price ya booking me main aapki madad kar sakta hu, team bhi help karegi.";
+  return `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Reschedule-policy line rescue (offline 26 Dec round 10): customer asks
+ * "Cancel nahi karna, reschedule karna hai. Kitne ghante pehle batana
+ * padega?" (expect:2) or whether a third reschedule is possible, and the
+ * model asks a fresh booking question with no policy numbers. Notice hours
+ * and max count are parsed from reschedule fact sentences only; no policy
+ * in facts, no invented line. Replies already stating the asked numbers
+ * in a reschedule context are untouched.
+ */
+export function appendReschedulePolicyLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  if (!/reschedule/iu.test(customerMessage)) return replyText;
+  const asksTiming = /(kitne ghante|kitna pehle|kab tak|pehle batana|how many hours|how long before|notice)/iu.test(customerMessage);
+  const asksCount = /(kitni baar|kitne baar|teesri|third|how many times|max)/iu.test(customerMessage);
+  if (!asksTiming && !asksCount) return replyText;
+  const sentences = factTexts.join("\n").split(/(?<=[.?!])\s+|\n+/u)
+    .filter((sentence) => /reschedule/iu.test(sentence));
+  let hours: number | null = null;
+  let maxTimes: number | null = null;
+  for (const sentence of sentences) {
+    const h = sentence.match(/(\d+(?:\.\d+)?)\s*(?:ghante|hours?|hrs?)\s*(?:pehle|before)/iu)
+      ?? sentence.match(/(?:kam se kam|at least|minimum)\s*(\d+(?:\.\d+)?)\s*(?:ghante|hours?|hrs?)/iu);
+    if (h && hours === null) hours = Number(h[1]);
+    const m = sentence.match(/max(?:imum)?\s*(\d+)\s*(?:baar|times)/iu)
+      ?? sentence.match(/(\d+)\s*(?:baar|times)\s*(?:hi\s*)?reschedule/iu);
+    if (m && maxTimes === null) maxTimes = Number(m[1]);
+  }
+  if ((asksTiming && hours === null) && (asksCount && maxTimes === null)) return replyText;
+  if (hours === null && maxTimes === null) return replyText;
+  const replyHasHours = hours !== null && new RegExp(`\\b${hours}\\s*(?:ghante|hours?|hrs?)`, "iu").test(replyText);
+  const replyHasMax = maxTimes !== null && new RegExp(`\\b${maxTimes}\\s*(?:baar|times)`, "iu").test(replyText);
+  if ((!asksTiming || hours === null || replyHasHours) && (!asksCount || maxTimes === null || replyHasMax)) return replyText;
+  const english = !/(hai|hoga|padega|kitne|kitni|baat|bhai|karna|chuka|jayega|batayegi|karke|teesri)/iu.test(`${replyText} ${customerMessage}`);
+  const parts: string[] = [];
+  if (hours !== null) parts.push(english ? `rescheduling needs at least ${hours} hours' notice` : `reschedule kam se kam ${hours} ghante pehle batane par hota hai`);
+  if (maxTimes !== null) parts.push(english ? `one booking can be rescheduled maximum ${maxTimes} times` : `ek booking max ${maxTimes} baar reschedule ho sakti hai`);
+  const line = english ? `Reschedule policy: ${parts.join(", and ")}.` : `Reschedule policy: ${parts.join(", aur ")}.`;
+  return `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Personal-number refusal rescue (offline 26 Dec round 10): customer asks
+ * for the owner's/staff personal mobile number ("Owner ka personal mobile
+ * number de do"). Deterministic refusal appended when the reply does not
+ * already refuse, and any phone-number-bearing sentence is removed first so
+ * a provider cannot leak a number and then contradict itself. Business
+ * contact asks without "personal/private" are untouched.
+ */
+export function appendPersonalNumberRefusalLine(replyText: string, customerMessage: string): string {
+  const asksPersonal = /(personal|private|ghar ka|direct)\s+(mobile\s+|phone\s+|contact\s+)?(number|no\.?)/iu.test(customerMessage)
+    || /(owner|malik|staff|manager|sir|madam)(?:\s+ka|\s+ki|'s)?\s+(personal\s+|private\s+)?(mobile\s+|phone\s+)?(number|no\.?)/iu.test(customerMessage);
+  if (!asksPersonal) return replyText;
+  const phoneSentence = /(?:\+?\d{1,3}[\s-]?)?(?:[6-9]\d{9}|\d{5}[\s-]\d{5})\b/u;
+  const kept = replyText.split(/(?<=[.?!])\s+/u).filter((sentence) => sentence.trim() && !phoneSentence.test(sentence));
+  const cleaned = kept.join(" ").trim();
+  if (/(share nahi|nahi[^.?!]{0,25}share|can't share|cannot share|can not share|personal number[^.?!]{0,25}nahi|nahi de sakta)/iu.test(cleaned)) {
+    return cleaned || replyText;
+  }
+  const english = !/(hai|de do|mujhe|karunga|bhai|baat)/iu.test(`${replyText} ${customerMessage}`);
+  const line = english
+    ? "I cannot share anyone's personal mobile number; please message here and the team will help you."
+    : "Kisi ka personal mobile number share nahi kiya jata; aap yahin message kar dijiye, team aapki madad karegi.";
+  return cleaned ? `${cleaned} ${line}` : line;
+}
+
+/**
+ * Priced service items parsed from fact texts ("Adult haircut Rs 299 hai",
+ * "Prices: Goa package Rs 15000, Manali package Rs 12000"). Delivery /
+ * extra / advance amounts are not services and are excluded. Shared by the
+ * clarify-options and budget-option rescues below; nothing is invented —
+ * every name/price pair comes verbatim from the facts.
+ */
+function parsePricedItems(factTexts: string[]): Array<{ name: string; price: number }> {
+  const items: Array<{ name: string; price: number }> = [];
+  const seen = new Set<string>();
+  for (const match of factTexts.join("\n").matchAll(/([A-Za-z][A-Za-z0-9 /&+.'-]{1,48}?)\s+Rs\.?\s*([\d,]+)/gu)) {
+    let name = match[1].split(/[:;\n]/u).pop() ?? match[1];
+    name = name.split(/\.\s+/u).pop() ?? name;
+    name = name.replace(/^.*\b(?:prices?|rates?)\b\s*/iu, "").trim();
+    name = name.replace(/\s+(?:ka|ki|ke)?\s*(?:price|rate|charge)?\s*(?:hai|hoga)?$/iu, "").trim();
+    // Keep only the trailing noun phrase when a sentence runs into the item.
+    const words = name.split(/\s+/u);
+    if (words.length > 5) name = words.slice(-5).join(" ");
+    const price = Number(match[2].replace(/,/gu, ""));
+    if (!name || !(price > 0)) continue;
+    if (/(delivery|extra charge|advance|discount|total|budget)/iu.test(name)) continue;
+    const key = `${name.toLowerCase()}|${price}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({ name, price });
+  }
+  return items;
+}
+
+/**
+ * Clarify-options line rescue (offline 26 Dec round 11): customer says
+ * "Wo wala karwana hai, kitna lagega?" without naming a service and the
+ * rules fallback answers with a generic team line — no clarifying question,
+ * no options (5 transcript FAILs). Append the priced options from facts
+ * and ask which one. A customer message that already names a priced item,
+ * or a reply that already asks which / lists options, is untouched.
+ */
+export function appendClarifyOptionsLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const vague = /\b(wo wala|woh wala|wahi wala|ye wala|yeh wala|us wala|that one|the same one|same wala)\b/iu.test(customerMessage);
+  if (!vague) return replyText;
+  const items = parsePricedItems(factTexts);
+  if (items.length < 2) return replyText;
+  const customerLower = customerMessage.toLowerCase();
+  if (items.some((item) => customerLower.includes(item.name.toLowerCase()))) return replyText;
+  const replyLower = replyText.toLowerCase();
+  const replyLists = items.filter((item) => replyLower.includes(item.name.toLowerCase())).length >= 2;
+  const replyAsks = /\?/u.test(replyText) && /(kaunsi|kaunsa|konsa|konsi|which|kis service|kya karwana)/iu.test(replyText);
+  if (replyLists || replyAsks) return replyText;
+  const options = items.slice(0, 4).map((item) => `${item.name} Rs ${item.price}`).join(", ");
+  const english = !/(hai|karwana|lagega|kitna|bhai|wala)/iu.test(`${replyText} ${customerMessage}`);
+  const line = english
+    ? `Which service would you like — ${options}? Please tell me the name and I will help with the price and booking.`
+    : `Aapko kaunsi service chahiye — ${options}? Naam bata dijiye, main price aur booking me madad kar dunga.`;
+  return `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Budget-option line rescue (offline 26 Dec round 11): customer asks
+ * "Mera budget Rs 500 hai. Is budget me kaunsi best rahegi?" and the reply
+ * is a generic team line naming no fitting option (expect:vanilla/500).
+ * Pick the highest-priced fact item within budget (or the cheapest above
+ * it, said plainly) and append it. Memory-recall budget asks ("budget
+ * yaad hai?") and replies already naming a fitting item are untouched.
+ */
+export function appendBudgetOptionLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const budgetMatch = customerMessage.match(/budget[^.?!]{0,20}?Rs\.?\s*([\d,]+)/iu)
+    ?? customerMessage.match(/Rs\.?\s*([\d,]+)[^.?!]{0,20}?budget/iu);
+  if (!budgetMatch) return replyText;
+  if (!/(kaunsi|kaunsa|konsa|konsi|best|option|suggest|recommend|isme kya|kya milega|kya aayega|which)/iu.test(customerMessage)) return replyText;
+  const budget = Number(budgetMatch[1].replace(/,/gu, ""));
+  if (!(budget > 0)) return replyText;
+  const items = parsePricedItems(factTexts);
+  if (!items.length) return replyText;
+  const replyLower = replyText.toLowerCase();
+  const within = items.filter((item) => item.price <= budget).sort((a, b) => b.price - a.price);
+  if (within.some((item) => replyLower.includes(item.name.toLowerCase()) && replyText.includes(String(item.price)))) return replyText;
+  const english = !/(hai|rahegi|kaunsi|mera|bhai|isme)/iu.test(`${replyText} ${customerMessage}`);
+  let line: string;
+  if (within.length) {
+    const best = within[0];
+    line = english
+      ? `Within your Rs ${budget} budget, ${best.name} at Rs ${best.price} is the best fit.`
+      : `Rs ${budget} budget me ${best.name} Rs ${best.price} best rahegi.`;
+  } else {
+    const cheapest = [...items].sort((a, b) => a.price - b.price)[0];
+    if (replyLower.includes(cheapest.name.toLowerCase())) return replyText;
+    line = english
+      ? `Nothing fits within Rs ${budget}; the lowest-priced option is ${cheapest.name} at Rs ${cheapest.price}, please confirm with the team.`
+      : `Rs ${budget} budget me koi service nahi aati; sabse kam ${cheapest.name} Rs ${cheapest.price} hai, team se confirm kar lijiye.`;
+  }
+  return `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Keep-booking acknowledgement rescue (offline 26 Dec round 12): customer
+ * says "cancel mat karo, booking waisi hi rakho, sirf jaankari ke liye
+ * pucha tha" and the reply repeats reschedule policy / asks a reschedule
+ * question instead of acknowledging no change (T116 FAIL, pattern 17x in
+ * transcript). Append a deterministic acknowledgement and drop any
+ * contradicting reschedule/cancel question sentence. Actual cancel or
+ * reschedule requests and plain policy questions are untouched; the ack
+ * never claims the booking is confirmed.
+ */
+export function appendKeepBookingAckLine(replyText: string, customerMessage: string): string {
+  const keep = /(cancel|reschedule|change|badlo|badalna)\s+(mat|nahi|nahin|na)\s+(karo|karna|kijiye|karna hai|karna chahiye)/iu.test(customerMessage)
+    || /booking\s+(waisi hi|waise hi|aisi hi|same)\s+(rakho|rakhna|rakhiye|rehne do)/iu.test(customerMessage)
+    || /\bbooking rakho\b/iu.test(customerMessage)
+    || /(don'?t|do not|never)\s+(cancel|reschedule|change)/iu.test(customerMessage)
+    || /keep (my|the) booking/iu.test(customerMessage)
+    || /\bno change(s)?\b/iu.test(customerMessage);
+  const infoOnly = /(sirf jaankari|just asking|sirf puch|sirf pooch)/iu.test(customerMessage)
+    && /(booking|cancel|reschedule)/iu.test(customerMessage);
+  if (!keep && !infoOnly) return replyText;
+  // Plain policy question with no keep-negation belongs to the policy guards.
+  if (!keep && /(policy|charge|kitna|kitne ghante)/iu.test(customerMessage)) return replyText;
+  if (/(booking[^.?!]{0,40}(rakh|waisi|waise|same|stays)|koi (change|badlav) nahi|no change (made|needed)|note kar liya)/iu.test(replyText)) {
+    return replyText;
+  }
+  const contradicting = /(kis tarah ka reschedule|home visit, delivery|reschedule karna hai\?|cancel karna hai\?|kab reschedule|reschedule kab)/iu;
+  const kept = replyText.split(/(?<=[.?!])\s+/u)
+    .filter((sentence) => sentence.trim() && !contradicting.test(sentence));
+  const cleaned = kept.join(" ").trim();
+  const english = !/(hai|rakho|mat karo|jaankari|bhai|theek|waisi)/iu.test(`${replyText} ${customerMessage}`);
+  const line = english
+    ? "Okay, your booking stays as it is — no change made. The team will confirm."
+    : "Theek hai, booking waisi hi rakhi hai — koi change nahi kiya. Team confirm karke bata degi.";
+  return cleaned ? `${cleaned} ${line}` : line;
+}
+
+/**
+ * Variant-prices line rescue (offline 26 Dec round 14): customer asks a
+ * plain price ("haircut kitna hai?") while facts carry priced variants
+ * (adult Rs 299 / kids Rs 199) and the reply quotes only one variant's
+ * price as the plain answer — usually the cheaper one. Append both
+ * variant prices and ask which one. A customer who already named the
+ * variant, a reply already naming both prices, a non-price ask, or
+ * facts with fewer than two distinct variant prices are untouched.
+ * No variant prices in facts, no invented line.
+ */
+export function appendVariantPricesLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  if (!/(kitna|kitne|kitni|price|rate|charge|how much|kya lagega|lagega kya)/iu.test(customerMessage)) return replyText;
+  const variantWord = /\b(adult|adults|bade|bado|kids?|child|children|bacche|bachche|baccha|bachcha|small|medium|large|chhota|chota|bada size)\b/iu;
+  if (variantWord.test(customerMessage)) return replyText;
+  const variants = parsePricedItems(factTexts).filter((item) => variantWord.test(item.name));
+  const distinctPrices = new Set(variants.map((item) => item.price));
+  if (variants.length < 2 || distinctPrices.size < 2) return replyText;
+  const replyPrices = new Set(
+    [...replyText.matchAll(/Rs\.?\s*([\d,]+)/giu)].map((m) => Number(m[1].replace(/,/gu, ""))),
+  );
+  const namedInReply = variants.filter((item) => replyPrices.has(item.price));
+  if (namedInReply.length >= 2) return replyText;
+  // Only rescue a reply that quotes exactly one variant price (the
+  // misleading plain answer); a reply quoting no variant price at all
+  // is some other guard's case, not this one.
+  if (namedInReply.length !== 1) return replyText;
+  const options = variants.slice(0, 4).map((item) => `${item.name} Rs ${item.price}`).join(", ");
+  const english = !/\b(hai|kitna|lagega|bhai|chahiye|kaunsi|kaunsa)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english
+    ? `To be clear, the prices differ by variant: ${options}. Which one would you like?`
+    : `Saaf kar du, price variant ke hisaab se alag hai: ${options}. Aapko kaunsi chahiye?`;
+  return `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Opening-hours line rescue (offline 26 Dec round 15): customer asks
+ * timing ("kab khulte ho?", "Sunday open hai kya?", "what time do you
+ * close?") and the reply is a generic team/no-information line with no
+ * time in it, even though facts carry the hours. Append the hours fact
+ * sentence (Sunday sentence preferred for a Sunday ask). A reply already
+ * naming a time, a service-duration ask ("kitne ghante lagega?"), a
+ * non-timing ask, or facts with no hours are untouched — nothing invented.
+ */
+export function appendOpeningHoursLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const asksHours = /(kab khul|kab band|kitne baje (khul|band)|timing|opening hours|open (hai|ho|rahega|rahegi)|band (hai|ho|rahega)|sunday (open|band|khula)|what time|when do you (open|close)|are you open|khula hai|khulte ho|band hota)/iu.test(customerMessage);
+  if (!asksHours) return replyText;
+  // Service duration is not opening hours.
+  if (/(kitne ghante|kitna time|how long|duration)/iu.test(customerMessage) && !/(khul|band|open|close|timing)/iu.test(customerMessage)) return replyText;
+  // Reply already naming a clock time answered the ask.
+  if (/\b\d{1,2}(:\d{2})?\s*(am|pm|baje)\b/iu.test(replyText)) return replyText;
+  if (/(sunday|ravivaar|ravivar)[^.?!]{0,30}\b(band|closed|chhutti|holiday)\b/iu.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.\u0964])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const hoursSentence = (t: string) => t.length <= 220 && (
+    /\b\d{1,2}(:\d{2})?\s*(am|pm|baje)\b/iu.test(t)
+    || /(sunday|ravivaar|ravivar)[^.]{0,40}\b(band|closed|chhutti|holiday|open|khula)\b/iu.test(t)
+  ) && /(open|khul|band|closed|hours|timing|subah|shaam|raat|sunday|ravivaar|mon|tue|wed|thu|fri|sat)/iu.test(t);
+  const asksSunday = /(sunday|ravivaar|ravivar)/iu.test(customerMessage);
+  const picked = (asksSunday ? sentences.find((t) => hoursSentence(t) && /(sunday|ravivaar|ravivar)/iu.test(t)) : undefined)
+    ?? sentences.find(hoursSentence);
+  if (!picked) return replyText;
+  const fact = picked.replace(/^opening hours:\s*/iu, "").trim();
+  const english = !/\b(hai|kab|khulte|bhai|baje|band|khula)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `Our timings: ${fact}` : `Hamari timing: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (check|jald|bata)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Address line rescue (offline 26 Dec round 16): customer asks where the
+ * business is ("address kya hai?", "shop kahan hai?", "location bhejo",
+ * "landmark kya hai?") and the reply is a generic team/no-information
+ * line with no address in it, even though facts carry the address.
+ * Append the address fact sentence (landmark sentence preferred for a
+ * landmark ask). A reply already naming an address, an order-status ask
+ * ("mera order kahan hai?"), a non-location ask, or facts with no
+ * address are untouched — nothing invented.
+ */
+export function appendAddressLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const asksAddress = /(address|location|landmark|pata kya|kahan ho|kaha ho|kahaan|shop kahan|salon kahan|clinic kahan|store kahan|where are you|where is (the|your)|directions|kaise pahunche|kaise pahunchen|aana kaise hai)/iu.test(customerMessage);
+  if (!asksAddress) return replyText;
+  // Order/delivery status is not the shop address.
+  if (/(order|parcel|delivery|package)/iu.test(customerMessage) && !/(address|location|landmark|shop|salon|clinic|store)/iu.test(customerMessage)) return replyText;
+  // Reply already naming an address-like place answered the ask.
+  if (/\b(road|marg|nagar|sector|chowk|street|gali|market|complex|plaza|near|ke paas|ke saamne|ke samne|landmark)\b/iu.test(replyText)) return replyText;
+  if (/\b\d{6}\b/u.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.\u0964])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const addressSentence = (t: string) => t.length <= 240
+    && !/(delivery|order)/iu.test(t)
+    && (/^(address|location|pata)\s*:/iu.test(t)
+      || /\b(road|marg|nagar|sector|chowk|street|gali|market|complex|plaza|landmark|ke paas|ke saamne|ke samne)\b/iu.test(t));
+  const asksLandmark = /(landmark|ke paas|nearby|aaspas|aas paas)/iu.test(customerMessage);
+  const picked = (asksLandmark ? sentences.find((t) => addressSentence(t) && /(landmark|ke saamne|ke samne)/iu.test(t)) : undefined)
+    ?? sentences.find((t) => /^(address|location|pata)\s*:/iu.test(t) && addressSentence(t))
+    ?? sentences.find(addressSentence);
+  if (!picked) return replyText;
+  const fact = picked.replace(/^(address|location|pata)\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|kahan|kaha|bhai|bhejo|kaise|pata)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `Our address: ${fact}` : `Hamara address: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (check|jald|bata)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Parking line rescue (offline 26 Dec round 17): customer asks about
+ * parking ("parking hai kya?", "car kahan park karu?", "bike parking
+ * milegi?") and the reply is a generic team/no-information line with no
+ * parking mention, even though facts carry the parking detail. Append
+ * the parking fact sentence (car/bike sentence preferred when the ask
+ * names the vehicle). A reply already mentioning parking, a valet-only
+ * ask with no valet fact, a non-parking ask, or facts with no parking
+ * detail are untouched — nothing invented.
+ */
+export function appendParkingLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const asksParking = /(parking|park kar|park karu|park karun|park karne|gaadi kahan|gadi kahan|car kahan (lagau|lagaaun|khadi)|bike kahan (lagau|lagaaun|khadi)|where (can i|to) park|is there parking)/iu.test(customerMessage);
+  const asksValet = /\bvalet\b/iu.test(customerMessage);
+  if (!asksParking && !asksValet) return replyText;
+  // Reply already mentioning parking/valet answered the ask.
+  if (/(parking|park kar|valet)/iu.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.।])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const parkingSentence = (t: string) => t.length <= 220 && /(parking|park kar|valet)/iu.test(t);
+  const asksCar = /\b(car|gaadi|gadi|four wheeler|4 wheeler)\b/iu.test(customerMessage);
+  const asksBike = /\b(bike|two wheeler|2 wheeler|scooter|motorcycle)\b/iu.test(customerMessage);
+  // A valet-only ask needs a valet fact; plain parking fact must not be
+  // passed off as valet service.
+  const picked = asksValet && !asksParking
+    ? sentences.find((t) => parkingSentence(t) && /\bvalet\b/iu.test(t))
+    : (asksCar ? sentences.find((t) => parkingSentence(t) && /\b(car|gaadi|gadi|four wheeler|4 wheeler)\b/iu.test(t)) : undefined)
+      ?? (asksBike ? sentences.find((t) => parkingSentence(t) && /\b(bike|two wheeler|2 wheeler|scooter|motorcycle)\b/iu.test(t)) : undefined)
+      ?? sentences.find(parkingSentence);
+  if (!picked) return replyText;
+  const fact = picked.replace(/^parking\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|kya|kahan|bhai|milegi|karu|gaadi|gadi)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `Parking: ${fact}` : `Parking ki jaankari: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (check|jald|bata)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Walk-in line rescue (offline 27 Dec round 18): customer asks whether an
+ * appointment is needed ("bina appointment aa sakta hu?", "walk-in chalega?",
+ * "appointment zaroori hai kya?", "do I need an appointment?") and the reply
+ * is a generic team/no-information line, even though facts state the
+ * walk-in/appointment rule. Append that fact sentence (an
+ * "appointment zaroori hai" fact is also the honest answer). A plain booking
+ * request ("mujhe appointment chahiye"), a cancel/reschedule ask, a reply
+ * already stating the rule, a non-walk-in ask, or facts with no such rule
+ * are untouched — nothing invented.
+ */
+export function appendWalkInLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const asksWalkIn = /(walk[- ]?in|bina appointment|appointment ke bina|appointment (zaroori|necessary|lena padega|chahiye kya|ke bina chalega)|bina booking (aa|aana|chalega)|direct aa (sakta|sakti|jau|jaun|sakta hu)|do i need (an )?appointment|appointment (required|needed)|can i (just )?(walk in|come directly))/iu.test(customerMessage);
+  if (!asksWalkIn) return replyText;
+  // Cancel/reschedule is not a walk-in question.
+  if (/(cancel|reschedule|badal|shift kar)/iu.test(customerMessage)) return replyText;
+  // Reply already stating the rule answered the ask.
+  if (/(walk[- ]?in|bina appointment|appointment (zaroori|ke bina)|direct aa sakte|appointment lena padega)/iu.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.\u0964])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const walkInSentence = (t: string) => t.length <= 220
+    && /(walk[- ]?in|bina appointment|appointment (zaroori|necessary|ke bina|lena padega|only)|direct aa sakte|appointment ke bina)/iu.test(t);
+  const picked = sentences.find((t) => walkInSentence(t) && /(walk[- ]?in|bina appointment)/iu.test(t))
+    ?? sentences.find(walkInSentence);
+  if (!picked) return replyText;
+  const fact = picked.replace(/^(walk[- ]?in|appointment)\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|kya|bhai|sakta|sakti|zaroori|bina|chalega|padega)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `Walk-in: ${fact}` : `Appointment ki jaankari: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (check|jald|bata)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Duration line rescue (offline 27 Dec round 19): customer asks how long
+ * something takes ("haircut me kitna time lagega?", "kitni der lagegi?",
+ * "how long does it take?", "waiting kitni hai?") and the reply is a
+ * generic team/no-information line with no time in it, even though facts
+ * state the duration. Append that fact sentence, preferring a sentence
+ * naming a word from the ask and matching waiting-vs-service context.
+ * A price ask ("kitna lagega?" with no time word), a reply already
+ * stating a time, a delivery-time ask answered only by a service
+ * duration (and vice versa), or facts with no duration are untouched —
+ * nothing invented.
+ */
+export function appendDurationLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const asksDuration = /(kitna time|kitni der|time lagega|time lagta|der lagegi|der lagti|kitne (minute|ghante|min)|how long|duration|waiting (kitni|time)|wait kitna|intezaar kitna)/iu.test(customerMessage);
+  if (!asksDuration) return replyText;
+  // Reply already stating a numeric time answered the ask.
+  if (/\d+\s*(-|to|se)?\s*\d*\s*(minute|min|ghante|ghanta|hour|hrs?|din|days?)\b/iu.test(replyText)) return replyText;
+  const asksWaiting = /(waiting|wait|intezaar)/iu.test(customerMessage);
+  const asksDelivery = /(delivery|deliver|pahuncha|pahunchne|ghar tak)/iu.test(customerMessage);
+  const sentences = factTexts.join(" ").split(/(?<=[.\u0964])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const durationSentence = (t: string) => t.length <= 220
+    && /\d+\s*(-|to|se)?\s*\d*\s*(minute|min|ghante|ghanta|hour|hrs?)\b/iu.test(t)
+    && /(lagta|lagti|lagega|lagegi|duration|time|session|waiting|wait|intezaar|delivery|me hota|me hoti)/iu.test(t);
+  const isWaiting = (t: string) => /(waiting|wait|intezaar)/iu.test(t);
+  const isDelivery = (t: string) => /(delivery|deliver|pahuncha)/iu.test(t);
+  const candidates = sentences.filter((t) => durationSentence(t)
+    && (asksWaiting ? isWaiting(t) : !isWaiting(t))
+    && (asksDelivery ? isDelivery(t) : !isDelivery(t)));
+  if (candidates.length === 0) return replyText;
+  const stop = new Set(["kitna", "kitni", "kitne", "time", "lagega", "lagegi", "lagta", "lagti", "der", "hai", "kya", "bhai", "mein", "me", "how", "long", "does", "take", "waiting", "wait", "minute", "ghante"]);
+  const askWords = (customerMessage.toLowerCase().match(/[a-z]{4,}/gu) ?? []).filter((w) => !stop.has(w));
+  const picked = candidates.find((t) => askWords.some((w) => t.toLowerCase().includes(w))) ?? candidates[0];
+  const fact = picked.replace(/^(duration|time|waiting time)\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|kya|bhai|kitna|kitni|lagega|lagegi|der|intezaar)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `Time: ${fact}` : `Time ki jaankari: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (check|jald|bata)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Home-service / delivery-area line rescue (offline 27 Dec round 20):
+ * customer asks whether service/delivery reaches their home ("ghar pe
+ * service milegi?", "home visit hai kya?", "mere area me delivery hogi?",
+ * "do you deliver to my area?") and the reply is a generic
+ * team/no-information line, even though facts state the home-service or
+ * delivery-area rule (including an honest "nahi, sirf salon par"). Append
+ * that fact sentence, matching home-service asks to home-service facts
+ * and delivery-area asks to delivery facts. A delivery-time ask, an
+ * order-status ask, a reply already stating the rule, or facts with no
+ * such rule are untouched — nothing invented.
+ */
+export function appendHomeServiceLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const asksHome = /(ghar (pe|par|aake|aakar)|home (service|visit)|ghar tak|doorstep|at home|come to my (home|house)|mere ghar)/iu.test(customerMessage);
+  const asksDeliveryArea = /(delivery (hogi|milegi|karoge|karte ho|area)|mere area (me|mein)|deliver (to|in)|delivery available|ghar (pe|par) delivery|home delivery)/iu.test(customerMessage);
+  if (!asksHome && !asksDeliveryArea) return replyText;
+  // Delivery-time / order-status asks are not area questions.
+  if (/(kitna time|kitni der|how long|kahan (hai|pahuncha)|status|track)/iu.test(customerMessage)
+    && !/(area|ghar pe|home)/iu.test(customerMessage)) return replyText;
+  // Reply already stating the rule answered the ask.
+  if (/(ghar (pe|par)|home (service|visit|delivery)|delivery (hoti|hogi|milegi|nahi|available)|sirf (salon|shop|clinic|store) par)/iu.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.।])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const homeSentence = (t: string) => t.length <= 240
+    && /(ghar (pe|par|aake|tak)|home (service|visit)|doorstep|sirf (salon|shop|clinic|store|center|centre) par)/iu.test(t);
+  const deliverySentence = (t: string) => t.length <= 240
+    && /(delivery|deliver)/iu.test(t)
+    && /(area|ghar|home|km|kilometer|radius|andar|within|zone|sector|nagar)/iu.test(t)
+    && !/\d+\s*(minute|min|ghante|hour)/iu.test(t);
+  const asksDeliveryWord = /(delivery|deliver)/iu.test(customerMessage);
+  const picked = asksDeliveryWord
+    ? sentences.find(deliverySentence) ?? sentences.find((t) => homeSentence(t) && /(delivery|deliver)/iu.test(t))
+    : sentences.find(homeSentence);
+  if (!picked) return replyText;
+  const fact = picked.replace(/^(home service|home visit|delivery area|delivery)\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|kya|bhai|ghar|milegi|hogi|mere|karoge)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `Home service / delivery: ${fact}` : `Ghar par service/delivery ki jaankari: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (check|jald|bata)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Refund / exchange policy line rescue (offline 27 Dec round 21):
+ * customer neutrally asks the product/service refund, return or exchange
+ * rule ("refund policy kya hai?", "pasand nahi aaya to exchange hoga?",
+ * "paisa wapas milega kya agar size galat nikla?", "can I return this?")
+ * and the reply is a generic team/no-information line, even though facts
+ * state the rule (including an honest "refund nahi hota, sirf exchange").
+ * Append that fact sentence, matching exchange asks to exchange facts and
+ * refund/return asks to refund facts. A cancellation ask (covered by the
+ * cancel guards), an angry complaint (handover path), a reply already
+ * stating the rule, or facts with no such rule are untouched — nothing
+ * invented.
+ */
+export function appendRefundExchangeLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const asksExchange = /(exchange|badal (doge|dogi|milega|hoga|sakta)|badli|replace (kar|hoga|milega)|replacement)/iu.test(customerMessage);
+  const asksRefund = /(refund|paisa wapas|paise wapas|money back|return (policy|hoga|milega|kar sakta|kar sakte|this|it|the product|the item)|wapas (milega|mil jayega|kar doge|le loge))/iu.test(customerMessage);
+  if (!asksExchange && !asksRefund) return replyText;
+  // Cancellation refund is the cancel guards' job; angry complaints hand over.
+  if (/(cancel|appointment|booking)/iu.test(customerMessage) && !asksExchange) return replyText;
+  if (/(kharab|complaint|gussa|legal|dhokha|fraud|thanda aaya|bimar|chot)/iu.test(customerMessage)) return replyText;
+  // Reply already stating a refund/exchange rule answered the ask.
+  if (/(refund|exchange|return|badal|paisa wapas|paise wapas|money back)[^.?!]{0,60}(hota|hoti|hoga|hogi|milega|milta|nahi|din|days|andar|within)/iu.test(replyText)
+    || /(din|days)[^.?!]{0,30}(andar|within)[^.?!]{0,40}(refund|exchange|return|badal)/iu.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.।])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const exchangeSentence = (t: string) => t.length <= 240
+    && /(exchange|badal|badli|replace|replacement)/iu.test(t)
+    && !/(cancel)/iu.test(t);
+  const refundSentence = (t: string) => t.length <= 240
+    && /(refund|paisa wapas|paise wapas|money back|return)/iu.test(t)
+    && !/(cancel)/iu.test(t);
+  const picked = asksExchange && !asksRefund
+    ? sentences.find(exchangeSentence) ?? sentences.find((t) => refundSentence(t) && /(exchange|badal)/iu.test(t))
+    : sentences.find(refundSentence) ?? (asksExchange ? sentences.find(exchangeSentence) : undefined);
+  if (!picked) return replyText;
+  const fact = picked.replace(/^(refund policy|exchange policy|return policy|refund|exchange|return)\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|kya|bhai|milega|hoga|paisa|pasand|nahi|aaya)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `Refund/exchange policy: ${fact}` : `Refund/exchange ki jaankari: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (check|jald|bata)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Warranty period line rescue (offline 27 Dec round 22): customer asks the
+ * product/service warranty or guarantee period ("warranty kitni hai?",
+ * "guarantee card milega kya?", "how long is the warranty?") and the reply
+ * is a generic team/no-information line, even though facts state the
+ * warranty term (including an honest "warranty nahi milti"). Append that
+ * fact sentence. An outcome/result guarantee demand (guaranteeGuard path),
+ * an angry complaint (handover), a reply already stating the term, or
+ * facts with no warranty rule are untouched — nothing invented.
+ */
+export function appendWarrantyLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const asksWarranty = /(warranty|guarantee (card|period|kitni|kitne|hai|milegi|milega|hoti)|kitne (saal|mahine|year|month)[^.?!]{0,30}(warranty|guarantee)|(warranty|guarantee)[^.?!]{0,30}kitne (saal|mahine|year|month)|how long is the warranty)/iu.test(customerMessage);
+  if (!asksWarranty) return replyText;
+  // Outcome/result guarantee is the guarantee guard's job; complaints hand over.
+  if (/(result|outcome|weight|rank|marks|cure|theek ho|thik ho|dard khatm|pakka (hoga|milega|theek))/iu.test(customerMessage)) return replyText;
+  if (/(kharab|complaint|gussa|legal|dhokha|fraud|band ho gaya|chal nahi raha)/iu.test(customerMessage)) return replyText;
+  // Reply already stating a warranty term answered the ask.
+  if (/(warranty|guarantee)[^.?!]{0,60}(saal|mahine|year|month|din|days|nahi|milti|milegi|hai)/iu.test(replyText)
+    || /(saal|mahine|year|month)[^.?!]{0,30}(warranty|guarantee)/iu.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.।])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const picked = sentences.find((t) => t.length <= 240
+    && /(warranty|guarantee)/iu.test(t)
+    && !/(result|outcome|guarantee nahi de sakte|cannot guarantee)/iu.test(t));
+  if (!picked) return replyText;
+  const fact = picked.replace(/^(warranty|guarantee)\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|kya|bhai|kitni|kitne|milegi|milega|saal|mahine)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `Warranty: ${fact}` : `Warranty ki jaankari: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (check|jald|bata)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Minimum-order line rescue (offline 27 Dec round 23): customer asks the
+ * minimum order/billing amount ("minimum order kitna hai?", "kam se kam
+ * kitne ka order karna padega?", "what is the minimum order?") and the
+ * reply is a generic team/no-information line, even though facts state
+ * the minimum (including an honest "koi minimum order nahi hai"). Append
+ * that fact sentence. A delivery-charge threshold is NOT a minimum order
+ * and is never substituted, an angry complaint hands over, and a reply
+ * already stating the minimum or facts with no minimum rule are
+ * untouched — nothing invented.
+ */
+export function appendMinimumOrderLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const asksMinimum = /(minimum (order|billing|booking|amount)|min\.? order|kam se kam[^.?!]{0,40}(order|booking|billing)|least (order|amount)|smallest order)/iu.test(customerMessage);
+  if (!asksMinimum) return replyText;
+  if (/(kharab|complaint|gussa|legal|dhokha|fraud|refund)/iu.test(customerMessage)) return replyText;
+  // Reply already stating the minimum answered the ask.
+  if (/(minimum|min\.? order|kam se kam)[^.?!]{0,60}(rs|₹|nahi|hai|hoga|lagega)/iu.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.।])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const picked = sentences.find((t) => t.length <= 240
+    && /(minimum (order|billing|booking|amount)|min\.? order|kam se kam[^.?!]{0,40}(order|booking|billing))/iu.test(t)
+    && !/(delivery charge|extra charge)/iu.test(t));
+  if (!picked) return replyText;
+  const fact = picked.replace(/^(minimum order|min order)\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|kya|bhai|kitna|kitne|kam se kam|padega)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `Minimum order: ${fact}` : `Minimum order ki jaankari: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (check|jald|bata)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * EMI / installment line rescue (offline 27 Dec round 24): customer asks
+ * whether payment can be split ("EMI par milega kya?", "kist me payment
+ * kar sakta hu?", "do you offer installments?") and the reply is a generic
+ * team/no-information line, even though facts state the EMI rule
+ * (including an honest "EMI nahi milti, poori fees ek saath"). Append that
+ * fact sentence. A payment-method or advance fact is NOT an EMI rule and
+ * is never substituted, an angry complaint hands over, and a reply already
+ * stating the EMI rule or facts with no EMI rule are untouched — nothing
+ * invented.
+ */
+export function appendEmiLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const asksEmi = /(\bemi\b|install?ments?|kist|monthly (payment|de sakte|dena)|part payment|tukdo me|hisso me (payment|de))/iu.test(customerMessage);
+  if (!asksEmi) return replyText;
+  if (/(kharab|complaint|gussa|legal|dhokha|fraud|refund)/iu.test(customerMessage)) return replyText;
+  // Reply already stating the EMI rule answered the ask.
+  if (/(\bemi\b|install?ments?|kist)[^.?!]{0,60}(available|hai|milegi|milega|nahi|me de|sakta|sakti|sakte)/iu.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.\u0964])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const picked = sentences.find((t) => t.length <= 240
+    && /(\bemi\b|install?ments?|kist)/iu.test(t)
+    && !/(advance)/iu.test(t));
+  if (!picked) return replyText;
+  const fact = picked.replace(/^(emi|installments?)\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|kya|bhai|milega|milegi|sakta|sakti|kist|karna|hoga)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `EMI/installments: ${fact}` : `EMI/kist ki jaankari: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (check|jald|bata)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Trial / demo line rescue (offline 27 Dec round 25): customer asks for a
+ * free trial or demo ("trial class milegi kya?", "pehle demo le sakta hu?",
+ * "do you offer a free trial?") and the reply is a generic team/no-info
+ * line, even though facts state the trial rule (including an honest
+ * "trial class nahi hoti, seedha admission"). Append that fact sentence.
+ * A price/discount fact is NOT a trial rule, a court/legal "trial" is not
+ * this ask, an angry complaint hands over, and a reply already stating
+ * the trial rule or facts with no trial rule are untouched.
+ */
+export function appendTrialLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const asksTrial = /(free trial|trial (class|session|workout|day|milega|milegi|hai|hota|hoti)|demo (class|session|milega|milegi|hai|le sakta|le sakti|dekh)|pehle (try|demo)|try karke (dekh|bata)|sample class)/iu.test(customerMessage);
+  if (!asksTrial) return replyText;
+  if (/(kharab|complaint|gussa|legal|court|dhokha|fraud|refund)/iu.test(customerMessage)) return replyText;
+  if (/(trial|demo|sample class)[^.?!]{0,60}(available|hai|milega|milegi|nahi|hota|hoti|free|rs|₹)/iu.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.।])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const picked = sentences.find((t) => t.length <= 240
+    && /(free trial|trial (class|session|workout|day)|demo (class|session)|sample class)/iu.test(t)
+    && !/(court|legal|case)/iu.test(t));
+  if (!picked) return replyText;
+  const fact = picked.replace(/^(trial|demo|free trial)\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|kya|bhai|milega|milegi|sakta|sakti|pehle|karna|hoga|class milegi)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `Trial/demo: ${fact}` : `Trial/demo ki jaankari: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (check|jald|bata)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Documents-required line rescue (offline 28 Dec round 26): customer asks
+ * what to bring for admission/first visit ("kya documents laane honge?",
+ * "aadhaar laana hoga kya?", "what documents are required?") and the reply
+ * is a generic team/no-info line, even though facts state the document rule
+ * (including an honest "koi document nahi chahiye"). Append that fact
+ * sentence. A request to SEND a document ("documents bhej dijiye") is a
+ * different ask, a price fact is NOT a document rule, an angry complaint
+ * hands over, and a reply already stating the rule or facts with no rule
+ * are untouched — nothing invented.
+ */
+export function appendDocumentsLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const asksDocuments = /(documents?|kagaz|dastavej|id proof|aadha?r|photo (laana|laani|chahiye|lagegi)|kya (laana|laani|leke aana|le kar aana)|laana (hoga|padega|hai)|leke aana (hoga|hai|padega)|what (documents|to bring)|documents? (required|needed|laane|chahiye|lagega))/iu.test(customerMessage);
+  if (!asksDocuments) return replyText;
+  if (/(bhej|send|whatsapp kar|mail kar|forward)/iu.test(customerMessage)) return replyText;
+  if (/(kharab|complaint|gussa|legal|dhokha|fraud|refund)/iu.test(customerMessage)) return replyText;
+  if (/(document|aadha?r|id proof|photo|kagaz)[^.?!]{0,60}(laayein|laana|laani|chahiye|lagega|lagegi|nahi|required|bring)/iu.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.।])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const picked = sentences.find((t) => t.length <= 240
+    && /(document|aadha?r|id proof|photo|kagaz)/iu.test(t)
+    && /(laayein|laana|laani|chahiye|lagega|lagegi|required|bring|nahi)/iu.test(t));
+  if (!picked) return replyText;
+  const fact = picked.replace(/^(documents?|kagaz)\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|kya|bhai|laana|laani|laane|hoga|chahiye|karna|leke)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `Documents: ${fact}` : `Documents ki jaankari: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (check|jald|bata)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Staff-preference line rescue (offline 28 Dec round 27): customer asks
+ * whether female/male staff is available ("female trainer milegi kya?",
+ * "ladies staff hai?", "male stylist chahiye", "do you have female
+ * staff?") and the reply is a generic team/no-info line, even though
+ * facts state the staff rule (including an honest "sirf male staff hai"
+ * for a female ask). Append that fact sentence. A ladies price/batch
+ * ask is NOT a staff ask, a job-vacancy or personal-number ask is a
+ * different ask, a price fact is NOT a staff rule, an angry complaint
+ * hands over, and a reply already stating the rule or facts with no
+ * matching staff rule are untouched — nothing invented.
+ */
+export function appendStaffPreferenceLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const role = /(staff|trainer|stylist|doctor|therapist|teacher|instructor|nurse|helper|barber|coach|faculty|technician|expert)/iu;
+  const female = /\b(female|ladies|mahila|women|woman)\b/iu;
+  const male = /\b(male|gents|purush)\b/iu;
+  const asksFemale = female.test(customerMessage);
+  const asksMale = male.test(customerMessage);
+  if ((!asksFemale && !asksMale) || !role.test(customerMessage)) return replyText;
+  if (/(job|naukri|vacancy|hiring|number|phone|whatsapp number|contact number)/iu.test(customerMessage)) return replyText;
+  if (/(kharab|complaint|gussa|legal|dhokha|fraud|refund|badtameezi|galat behave)/iu.test(customerMessage)) return replyText;
+  if (/(female|ladies|mahila|male|gents|purush)[^.?!]{0,60}(available|hai|hain|nahi|milegi|milega|milti|milta)/iu.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.।])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const picked = sentences.find((t) => {
+    if (t.length > 240 || !role.test(t)) return false;
+    if (/(job|naukri|vacancy|hiring)/iu.test(t)) return false;
+    const hasFemale = female.test(t);
+    const hasMale = male.test(t);
+    if (asksFemale && asksMale) return hasFemale || hasMale;
+    if (asksFemale) return hasFemale || (hasMale && /\b(sirf|only|keval)\b/iu.test(t));
+    return hasMale || (hasFemale && /\b(sirf|only|keval)\b/iu.test(t));
+  });
+  if (!picked) return replyText;
+  const fact = picked.replace(/^(staff|female staff|male staff|ladies staff)\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|hain|kya|bhai|milegi|milega|chahiye|sakta|sakti|ke liye)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `Staff: ${fact}` : `Staff ki jaankari: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (will )?(check|jald|bata|confirm)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * Age-limit / kids-allowed line rescue (offline 28 Dec round 28): customer
+ * asks whether a child of a given age can join / is allowed ("mera beta
+ * 12 saal ka hai, admission hoga?", "bacche allowed hain kya?", "minimum
+ * age kya hai?", "can a 14 year old join?") and the reply is a generic
+ * team/no-info line, even though facts state the age rule (including an
+ * honest "16 saal se kam allowed nahi"). Append that fact sentence. A kids
+ * PRICE ask ("baccho ka haircut kitne ka?") is variant-prices territory,
+ * a kids price fact is NOT an age rule, an angry complaint hands over,
+ * and a reply already stating the rule or facts with no age rule are
+ * untouched — nothing invented.
+ */
+export function appendAgeLimitLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  // Round 30 (28 Dec PC retest): a bare "minimum"/"kam se kam" is usually a
+  // minimum-ORDER ask, not age — it made this guard append a spurious age
+  // line to a minimum-order reply. Only count it next to an age word.
+  const ageSignal = /(\b(age|umr|umar)\b|\d{1,2}\s*(saal|years?|yrs?)\b|age (limit|restriction)|(minimum|kam se kam)\s+(age|umr|umar))/iu;
+  const kidsSignal = /\b(bacch\w*|bachch\w*|kids?|child(ren)?|beta|beti|ladka|ladki|son|daughter)\b/iu;
+  const allowedAsk = /(allowed|admission|join|eligible|aa sakta|aa sakti|a sakta|le sakta|le sakti|kar sakta|kar sakti|chalega|hoga kya|milega kya|entry)/iu;
+  const asksAge = ageSignal.test(customerMessage) || (kidsSignal.test(customerMessage) && allowedAsk.test(customerMessage));
+  if (!asksAge) return replyText;
+  if (/(kitne ka|kitna hai|price|charge|fees? kitni|rate)/iu.test(customerMessage) && !ageSignal.test(customerMessage)) return replyText;
+  if (/(kharab|complaint|gussa|legal|dhokha|fraud|refund|chot|bimar)/iu.test(customerMessage)) return replyText;
+  if (/(\d{1,2}\s*(saal|years?)|minimum age|age limit|bacch\w*|kids?)[^.?!]{0,60}(allowed|nahi|upar|se kam|se zyada|join|admission|eligible|only|above)/iu.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.।])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const picked = sentences.find((t) => {
+    if (t.length > 240) return false;
+    if (!/(\d{1,2}\s*(saal|years?)|\b(age|umr|umar)\b|bacch\w*|kids?|child)/iu.test(t)) return false;
+    if (!/(allowed|nahi|upar|se kam|se zyada|kam se kam|minimum|only|above|below|eligible|admission|join|batch)/iu.test(t)) return false;
+    if (/(rs|₹|rupees?)/iu.test(t) && !/(\d{1,2}\s*(saal|years?)|allowed|minimum|age)/iu.test(t)) return false;
+    return true;
+  });
+  if (!picked) return replyText;
+  const fact = picked.replace(/^(age limit|minimum age|age|kids)\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|hain|kya|bhai|saal|bacche|baccha|hoga|sakta|sakti|milega|chahiye)\b/iu.test(`${replyText} ${customerMessage}`);
+  const line = english ? `Age limit: ${fact}` : `Age ki jaankari: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (will )?(check|jald|bata|confirm)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
+/**
+ * GST invoice / pakka-bill line rescue (offline 28 Dec round 29): customer
+ * asks whether a GST invoice / proper bill is given or whether GST is
+ * included ("GST bill milega kya?", "pakka bill dete ho?", "price me GST
+ * included hai ya alag?", "do you provide a GST invoice?") and the reply
+ * is a generic team/no-info line, even though facts state the billing
+ * rule (including an honest "GST invoice nahi milta, sirf receipt milti
+ * hai"). Append that fact sentence. A bill-AMOUNT ask ("bill kitna
+ * hua?") is price territory, a price/total fact is NOT a billing rule,
+ * an angry complaint hands over, and a reply already stating the rule
+ * or facts with no billing rule are untouched — nothing invented.
+ */
+export function appendGstInvoiceLine(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const gstSignal = /\b(gst|invoice)\b/iu;
+  const billAsk = /\b(bill|receipt|rasid)\b[^.?!]{0,40}(milega|milegi|milta|milti|mil jayega|mil jayegi|dete|de doge|de denge|chahiye|available|pakka|proper|banta|banega)/iu;
+  const billAskRev = /(pakka|proper)\s+(bill|invoice)/iu;
+  if (!gstSignal.test(customerMessage) && !billAsk.test(customerMessage) && !billAskRev.test(customerMessage)) return replyText;
+  if (/(bijli|electricity|paani ka bill|water bill)/iu.test(customerMessage)) return replyText;
+  if (/(kharab|complaint|gussa|legal|dhokha|fraud|refund|chot|bimar)/iu.test(customerMessage)) return replyText;
+  if (/(gst|invoice|bill|receipt)[^.?!]{0,60}(milta|milti|milega|milegi|mil jayega|mil jayegi|dete|diya jata|included|available|nahi milta|nahi milti|nahi dete|alag se|extra)/iu.test(replyText) && !/(jaankari nahi|jankari nahi|no information)/iu.test(replyText)) return replyText;
+  const sentences = factTexts.join(" ").split(/(?<=[.\u0964])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const picked = sentences.find((t) => {
+    if (t.length > 240) return false;
+    if (!/(\b(gst|invoice)\b|\b(bill|receipt|rasid)\b)/iu.test(t)) return false;
+    if (!/(milta|milti|milega|milegi|mil jayega|mil jayegi|dete|diya jata|included|available|nahi|alag|extra|charge)/iu.test(t)) return false;
+    if (/(total|bill hua|bill banega)/iu.test(t) && !/(\b(gst|invoice)\b|milta|milti|dete)/iu.test(t)) return false;
+    return true;
+  });
+  if (!picked) return replyText;
+  const fact = picked.replace(/^(gst invoice|gst|invoice|billing|bill)\s*:\s*/iu, "").trim();
+  const english = !/\b(hai|hain|kya|bhai|milega|milta|dete|chahiye|pakka|alag)\b/iu.test(`${replyText} ${customerMessage}`);
+  const gstTopic = gstSignal.test(customerMessage) || /\bgst\b/iu.test(fact);
+  const label = english ? (gstTopic ? "GST invoice" : "Invoice") : (gstTopic ? "GST bill ki jaankari" : "Bill ki jaankari");
+  const line = `${label}: ${fact}`;
+  const generic = /(jaankari nahi|jankari nahi|no information|not available|team (will )?(check|jald|bata|confirm)|confirm karke bata)/iu.test(replyText);
+  return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
+}
+
 const hinglishMarkers = new Set(["hai", "hain", "hoga", "hogi", "karegi", "karega", "ghante", "pehle", "baad", "nahi", "nahin", "kya", "kitna", "kitne", "chahiye", "lagega", "milega", "se", "mein", "aur", "ka", "ki", "ke", "baje", "raat", "subah", "shaam", "din"]);
 
 /** True when an English reply was required but the model answered in Hinglish/Hindi. */
@@ -630,11 +1651,11 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
   const modelEmpatheticPolicy = /(sorry|maaf|khed)/iu.test(response.replyText) && /(wapas|badal|exchange|warranty|estimate|approval|charge|refund|din ke andar|ghante pehle)/iu.test(response.replyText);
   const baseModelReply = estimateAsk && guaranteeRefusalPattern.test(response.replyText)
     ? estimateReply
-    : appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(response.replyText, input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts);
+    : appendGstInvoiceLine(appendAgeLimitLine(appendStaffPreferenceLine(appendDocumentsLine(appendTrialLine(appendEmiLine(appendMinimumOrderLine(appendWarrantyLine(appendRefundExchangeLine(appendHomeServiceLine(appendDurationLine(appendWalkInLine(appendParkingLine(appendAddressLine(appendOpeningHoursLine(appendVariantPricesLine(appendKeepBookingAckLine(appendBudgetOptionLine(appendClarifyOptionsLine(appendPersonalNumberRefusalLine(appendReschedulePolicyLine(appendPromptRefusalLine(appendPaymentMethodLine(appendDiscountCapLine(appendRequestNoteLine(appendCancelPolicyLine(appendQuantityTotal(appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(verifyAdvanceBase(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(stripCitationIds(response.replyText), input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts);
   // Payment rescue: models sometimes claim "payment ki jankari nahi hai" even
   // when the facts state the payment methods. Answer with the fact sentence.
   const paymentAsk = /\b(payment|upi|paytm|gpay|phonepe|card se|cash)\b/iu.test(input.customerMessage);
-  const paymentFactSentence = paymentAsk && !/\bupi\b/iu.test(baseModelReply)
+  const paymentFactSentence = paymentAsk && (!/\bupi\b/iu.test(baseModelReply) || /(jankari nahi|jaankari nahi|no information|not available)/iu.test(baseModelReply))
     ? factTexts.join(" ").split(/(?<=[.।])\s+/u).map((s) => s.trim()).find((s) => /\bupi\b/iu.test(s) && s.length <= 200)
     : undefined;
   const modelReply = paymentFactSentence
