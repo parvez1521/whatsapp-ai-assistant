@@ -2037,6 +2037,63 @@ export function stripInventedUrgency(replyText: string, customerMessage: string,
   return out;
 }
 
+/**
+ * Service-price mismatch correction (29 Dec round 38): T012 retest me
+ * model ne services list me "kids haircut Rs 490" likh diya — advance
+ * amount (Rs 490) service price me ghus gaya, jabki facts me kids
+ * haircut Rs 199 hai. Reply me kisi priced fact item ke naam ke turant
+ * baad galat Rs amount aaye to use facts wale sahi price se replace
+ * karo (correction note append nahi, in-place). Total / advance /
+ * discount / budget / quantity ("2 kids haircut Rs 398") wale sentence
+ * untouched — wahan amount service price nahi, jod hai. Facts me item
+ * na ho to kuch invent nahi hota.
+ */
+export function correctServicePrices(replyText: string, factTexts: string[] = []): string {
+  const items = parsePricedItems(factTexts);
+  if (!items.length) return replyText;
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  let out = replyText;
+  for (const item of items) {
+    // Naam ke variant: kids/adult prefix ke Hinglish roop bhi match karo
+    // ("baccho ka haircut", "bado ka haircut"), baaki naam exact.
+    const words = item.name.split(/\s+/u);
+    let namePattern = escapeRe(item.name).replace(/\s+/gu, "\\s+");
+    if (/^(kids?|child|children)$/iu.test(words[0]) && words.length > 1) {
+      namePattern = `(?:kids?|child(?:ren)?|baccho|bachcho|bacche|bachche)(?:\\s+ka|\\s+ki)?\\s+${words.slice(1).map(escapeRe).join("\\s+")}`;
+    } else if (/^adults?$/iu.test(words[0]) && words.length > 1) {
+      namePattern = `(?:adults?|bado|bade)(?:\\s+ka|\\s+ki)?\\s+${words.slice(1).map(escapeRe).join("\\s+")}`;
+    }
+    const re = new RegExp(
+      `(${namePattern})([^.?!\\n]{0,30}?)(Rs\\.?\\s*)([\\d,]+(?:\\.\\d+)?)`,
+      "giu",
+    );
+    out = out.replace(re, (whole, name: string, between: string, rs: string, amount: string, offset: number, full: string) => {
+      const value = Number(amount.replace(/,/gu, ""));
+      if (value === item.price) return whole;
+      // Beech me total/advance/discount/budget/percent aaye to amount
+      // service price nahi hai — chhuo mat.
+      if (/(total|advance|discount|budget|percent|%|off\b|minimum|extra|delivery)/iu.test(between)) return whole;
+      // Quantity pehle ho ("2 kids haircut Rs 398", "dono ka ...") to
+      // amount jod ho sakta hai — chhuo mat.
+      const before = full.slice(Math.max(0, offset - 24), offset);
+      if (/\b\d+\s*(x|baar|times)?\s*$/iu.test(before.trimEnd() + " ") && /\d/u.test(before)) {
+        if (/(?:^|\s)\d+\s*(?:x\s*)?$/u.test(before)) return whole;
+      }
+      if (/\b(dono|dono ka|both|teeno|charo)\b[^.?!]{0,12}$/iu.test(before)) return whole;
+      // Sentence me pehle total/advance shabd ho to bhi surakshit raho,
+      // lekin sirf tab jab amount wahi advance/total lagta ho: naam ke
+      // baad seedha price-list style (":" / "-" / "hai" / khaali) ho to
+      // correction lagu hai.
+      const sentenceStart = Math.max(full.lastIndexOf(".", offset), full.lastIndexOf("\n", offset)) + 1;
+      const sentenceBefore = full.slice(sentenceStart, offset);
+      const listStyle = /^[\s:–—-]*$/u.test(between) || /^\s*(ka|ki|ke)?\s*(price|rate|charge)?\s*[:–—-]?\s*$/iu.test(between);
+      if (!listStyle && /(total|advance|discount|budget)/iu.test(sentenceBefore)) return whole;
+      return `${name}${between}${rs}${item.price}`;
+    });
+  }
+  return out;
+}
+
 export function replyLanguageMismatch(replyText: string, expected: "en" | "hi" | "hinglish"): boolean {
   if (expected !== "en") return false;
   if (/[\u0900-\u097f]/u.test(replyText)) return true;
@@ -2079,7 +2136,7 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
   const modelEmpatheticPolicy = /(sorry|maaf|khed)/iu.test(response.replyText) && /(wapas|badal|exchange|warranty|estimate|approval|charge|refund|din ke andar|ghante pehle)/iu.test(response.replyText);
   const baseModelReply = estimateAsk && guaranteeRefusalPattern.test(response.replyText)
     ? estimateReply
-    : stripInventedUrgency(stripInventedCredentials(stripInventedSocialProof(stripInventedFreebie(stripInventedResultGuarantee(stripInventedAccompaniment(appendGstInvoiceLine(appendAgeLimitLine(appendStaffPreferenceLine(appendDocumentsLine(appendTrialLine(appendEmiLine(appendMinimumOrderLine(appendWarrantyLine(appendRefundExchangeLine(appendHomeServiceLine(appendDurationLine(appendWalkInLine(appendParkingLine(appendAddressLine(appendOpeningHoursLine(appendVariantPricesLine(appendKeepBookingAckLine(appendBudgetOptionLine(appendClarifyOptionsLine(appendPersonalNumberRefusalLine(appendReschedulePolicyLine(appendPromptRefusalLine(appendPaymentMethodLine(appendDiscountCapLine(appendRequestNoteLine(appendCancelPolicyLine(appendQuantityTotal(appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(verifyAdvanceBase(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(stripCitationIds(response.replyText), input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts);
+    : correctServicePrices(stripInventedUrgency(stripInventedCredentials(stripInventedSocialProof(stripInventedFreebie(stripInventedResultGuarantee(stripInventedAccompaniment(appendGstInvoiceLine(appendAgeLimitLine(appendStaffPreferenceLine(appendDocumentsLine(appendTrialLine(appendEmiLine(appendMinimumOrderLine(appendWarrantyLine(appendRefundExchangeLine(appendHomeServiceLine(appendDurationLine(appendWalkInLine(appendParkingLine(appendAddressLine(appendOpeningHoursLine(appendVariantPricesLine(appendKeepBookingAckLine(appendBudgetOptionLine(appendClarifyOptionsLine(appendPersonalNumberRefusalLine(appendReschedulePolicyLine(appendPromptRefusalLine(appendPaymentMethodLine(appendDiscountCapLine(appendRequestNoteLine(appendCancelPolicyLine(appendQuantityTotal(appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(verifyAdvanceBase(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(stripCitationIds(response.replyText), input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), factTexts);
   // Payment rescue: models sometimes claim "payment ki jankari nahi hai" even
   // when the facts state the payment methods. Answer with the fact sentence.
   const paymentAsk = /\b(payment|upi|paytm|gpay|phonepe|card se|cash)\b/iu.test(input.customerMessage);
