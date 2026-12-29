@@ -487,9 +487,9 @@ export function appendAdvanceAmount(replyText: string, customerMessage: string, 
  * text ("[offer]", "[Rs 500]") is untouched.
  */
 export function stripCitationIds(replyText: string): string {
-  if (!/\[[A-Za-z0-9]{20,}\]/u.test(replyText)) return replyText;
+  if (!/\[[^\]]*[A-Za-z0-9]{20,}[^\]]*\]/u.test(replyText)) return replyText;
   return replyText
-    .replace(/\s*\[[A-Za-z0-9]{20,}\]/gu, "")
+    .replace(/\s*\[[^\]]*[A-Za-z0-9]{20,}[^\]]*\]/gu, "")
     .replace(/\s+([.?!])/gu, "$1")
     .replace(/ {2,}/gu, " ")
     .trim();
@@ -513,14 +513,6 @@ export function verifyAdvanceBase(replyText: string, customerMessage: string, re
     ?? customerMessage.match(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/iu);
   const percent = pctMatch ? Number(pctMatch[1]) : /(aadha|half)/iu.test(customerMessage) ? 50 : 0;
   if (!(percent > 0 && percent < 100)) return replyText;
-  // Stated advance amount ("50% advance = Rs 485.55" / "advance Rs 490" /
-  // "Rs 490 advance dena hoga"). A total stated near "advance" is the base.
-  const statedMatch = replyText.match(/advance[^.?!]{0,30}?(?:=|hai|hoga|:)?\s*Rs\.?\s*([\d,]+(?:\.\d+)?)/iu)
-    ?? [...replyText.matchAll(/Rs\.?\s*([\d,]+(?:\.\d+)?)[^.?!]{0,20}advance/giu)]
-      .find((m) => !/\btotal\b[^.?!]{0,15}$/iu.test(replyText.slice(Math.max(0, (m.index ?? 0) - 24), m.index ?? 0)));
-  if (!statedMatch) return replyText;
-  const stated = Number(statedMatch[1].replace(/,/g, ""));
-  if (!(stated > 0)) return replyText;
   // Last pre-discount items total from history (latest first), then reply.
   // "discounted items total Rs 4955" is the discounted base, never this.
   const itemsTotalOf = (content: string): number => {
@@ -537,27 +529,86 @@ export function verifyAdvanceBase(replyText: string, customerMessage: string, re
   if (!(itemsTotal > 0)) itemsTotal = itemsTotalOf(replyText);
   if (!(itemsTotal > 0)) return replyText;
   const expected = Math.round(itemsTotal * percent / 100);
-  if (Math.abs(stated - expected) <= 1) return replyText;
-  // Provably wrong base: stated is the same percent of a smaller amount
-  // (the discounted total) mentioned in the reply or history.
-  const amounts = [...allText.matchAll(/Rs\.?\s*([\d,]+(?:\.\d+)?)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
-  const wrongBase = amounts.some((base) => base !== itemsTotal && base > stated && Math.abs(base * percent / 100 - stated) <= 1);
-  if (!wrongBase) return replyText;
+  // Round 31 (28 Dec PC retest): the model wrote the wrong advance as
+  // "Rs 4950 ka 50% = Rs 2475" — the first amount after "advance" can be
+  // the discounted base itself, and the wrong amount can be plain (no Rs),
+  // rupee-signed, comma-grouped, rounded or truncated. So collect every
+  // advance-adjacent candidate first, then every Rs amount in the reply,
+  // and pick the one that is provably the same percent of a smaller base
+  // mentioned in the reply/history. A candidate equal to the expected
+  // advance means the reply is already correct — leave it alone.
+  const amounts = [...allText.matchAll(/(?:Rs\.?|₹)\s*([\d,]+(?:\.\d+)?)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
+  const provable = (value: number) => Math.abs(value - expected) > 1
+    && amounts.some((base) => base !== itemsTotal && base > value && Math.abs(base * percent / 100 - value) <= 1);
+  const adjacent = [
+    ...[...replyText.matchAll(/advance[^.?!]{0,30}?(?:=|hai|hoga|:)?\s*(?:Rs\.?|₹)\s*([\d,]+(?:\.\d+)?)/giu)],
+    ...[...replyText.matchAll(/(?:Rs\.?|₹)\s*([\d,]+(?:\.\d+)?)[^.?!]{0,20}advance/giu)]
+      .filter((m) => !/\btotal\b[^.?!]{0,15}$/iu.test(replyText.slice(Math.max(0, (m.index ?? 0) - 24), m.index ?? 0))),
+    // Plain advance amount with no Rs ("advance 2475 dena hoga"); >= 100 so
+    // a percent or a count right after "advance" is never taken as money.
+    ...[...replyText.matchAll(/advance[^.?!]{0,20}?(?:=|hai|hoga|:)?\s*(?<![\d,])(\d[\d,]*(?:\.\d+)?)(?!\s*(?:%|percent|pratishat))/giu)]
+      .filter((m) => Number(m[1].replace(/,/g, "")) >= 100),
+  ].map((m) => Number(m[1].replace(/,/g, ""))).filter((v) => v > 0);
+  const replyAmounts = [...replyText.matchAll(/(?:Rs\.?|₹)\s*([\d,]+(?:\.\d+)?)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
+  const pick = (list: number[]) => list.find(provable) ?? list.find((v) => Math.abs(v - expected) <= 1) ?? 0;
+  const stated = [...adjacent, ...replyAmounts].find(provable) ?? pick(adjacent) ?? pick(replyAmounts);
+  if (!(stated > 0) || Math.abs(stated - expected) <= 1) return replyText;
+  const wrongBases = [...new Set(amounts.filter((base) => base !== itemsTotal && base > stated && Math.abs(base * percent / 100 - stated) <= 1))];
+  if (!wrongBases.length) return replyText;
   const english = !/(hai|hoga|padega|lagega|dena|baaki)/iu.test(replyText);
   const note = english
     ? `Note: the discount is yet to be confirmed by the team, so the advance is ${percent}% of the items total Rs ${itemsTotal} = Rs ${expected}, and the rest is payable after the work.`
     : `Note: discount team confirm karegi, isliye advance items total Rs ${itemsTotal} ka ${percent}% = Rs ${expected} dena hoga, baaki kaam ke baad.`;
-  // Round 30 (28 Dec PC retest): leaving the wrong-base amount in the reply
-  // next to the corrected note gave the customer two conflicting advance
-  // amounts (Rs 539.50 vs Rs 490). Replace the stated wrong amount in place
-  // so only the correct advance remains; the note explains why.
-  const matchStart = statedMatch.index ?? 0;
-  const amountInMatch = statedMatch[0].match(/Rs\.?\s*[\d,]+(?:\.\d+)?/iu);
-  let corrected = replyText;
-  if (amountInMatch && amountInMatch.index !== undefined) {
-    const at = matchStart + amountInMatch.index;
-    corrected = `${replyText.slice(0, at)}Rs ${expected}${replyText.slice(at + amountInMatch[0].length)}`;
-  }
+  // Replace every occurrence of the wrong advance value — exact, rounded
+  // and truncated variants, with or without Rs/₹, commas or decimals — so
+  // no conflicting amount survives next to the corrected note (round 30
+  // replaced only the one matched occurrence and missed the 2475 variant).
+  // Plain (no Rs/₹) numbers are replaced only inside a sentence that talks
+  // about the advance/percent, so an unrelated same number elsewhere in
+  // the reply is untouched. Inside a percent equation sentence the
+  // discounted base is also swapped for the items total, keeping the
+  // equation true ("Rs 5500 ka 50% = Rs 2750"); a discounted total stated
+  // on its own stays as-is because it is still a true statement.
+  const wrongValues = [...new Set([
+    stated,
+    // Advance-adjacent near variants (Rs 490.55 next to correct Rs 490)
+    // bhi conflicting hain — expected ke 0.7-1.35x range me hon to badlo.
+    ...adjacent.filter((v) => Math.abs(v - expected) > 0.5 && v > expected * 0.7 && v < expected * 1.35),
+    ...wrongBases.flatMap((base) => {
+      const exact = base * percent / 100;
+      return [exact, Math.round(exact), Math.floor(exact), Math.ceil(exact)];
+    }),
+  ])] .filter((v) => v > 0 && Math.abs(v - expected) > 0.5).sort((a, b) => b - a);
+  const numberPattern = (value: number) => {
+    const intPart = String(Math.trunc(value)).split("").join(",?");
+    const frac = value - Math.trunc(value);
+    const decimals = frac > 0
+      ? `(?:\\.${String(Math.round(frac * 100)).padStart(2, "0").replace(/0+$/u, "")}0*)`
+      : "(?:\\.0+)?";
+    return `${intPart}${decimals}`;
+  };
+  const replaceValue = (text: string, value: number, replacement: number, plainAllowed: boolean) => {
+    const pattern = new RegExp(
+      `(?<![\\d,])((?:Rs\\.?|₹)\\s*)?${numberPattern(value)}(?![\\d%]|\\.\\d)(?!\\s*(?:%|percent|pratishat|saal|years?\\b))`,
+      "giu",
+    );
+    return text.replace(pattern, (whole, prefix: string | undefined) => {
+      if (!prefix && !plainAllowed) return whole;
+      return prefix ? `Rs ${replacement}` : String(replacement);
+    });
+  };
+  const sentences = replyText.match(/[^.?!]*(?:\.\d[^.?!]*)*[.?!]*\s*/gu)?.filter(Boolean) ?? [replyText];
+  const corrected = sentences.map((sentence) => {
+    const advanceSentence = /(advance|aadha|half)/iu.test(sentence)
+      || (/(=)/u.test(sentence) && /(%|percent|pratishat)/iu.test(sentence));
+    const hasWrongValue = wrongValues.some((value) => new RegExp(`(?<![\\d,])(?:(?:Rs\\.?|₹)\\s*)?${numberPattern(value)}(?![\\d%]|\\.\\d)`, "iu").test(sentence));
+    let out = sentence;
+    if (hasWrongValue && /(%|percent|pratishat)/iu.test(sentence)) {
+      for (const base of wrongBases) out = replaceValue(out, base, itemsTotal, true);
+    }
+    for (const value of wrongValues) out = replaceValue(out, value, expected, advanceSentence);
+    return out;
+  }).join("");
   return `${corrected.replace(/\s+$/u, "")} ${note}`;
 }
 
@@ -1606,9 +1657,386 @@ export function appendGstInvoiceLine(replyText: string, customerMessage: string,
   return generic ? line : `${replyText.replace(/\s+$/u, "")} ${line}`;
 }
 
+/**
+ * Invented accompaniment-requirement strip (offline 28 Dec round 32):
+ * PC retest age reply me model ne facts se bahar "bade ka hona zaruri"
+ * jaisi line jod di thi, jabki facts me sirf kids age/price tha, koi
+ * guardian/adult-saath rule nahi. Agar facts me accompaniment rule
+ * hai to reply untouched; nahi hai to aisi requirement wali clause/
+ * sentence hata do, baaki reply (price/age) rehne do. Customer ne
+ * khud saath wali baat puchhi ho to invented haan ki jagah honest
+ * team-check line jod do.
+ */
+export function stripInventedAccompaniment(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const who = "(bade|bada|adult|guardian|parent|parents|maa[- ]?baap|mata[- ]?pita|kisi bade|ek bade)";
+  const invented = new RegExp(
+    `(${who}[^.?!]{0,40}(ka hona zaruri|ka saath zaruri|ke saath hi|saath hona zaruri|saath aana hoga|saath aana padega|present hona zaruri|hona zaruri hai|hona zaroori)|` +
+    `(bachch\\w*|bacch\\w*|kids?|child)[^.?!]{0,40}(${who}[^.?!]{0,25}(saath|zaruri|zaroori|present))|` +
+    `must be accompanied by (an adult|a parent|a guardian)|` +
+    `(parent|guardian|adult) must (be present|accompany|come along|stay))`,
+    "iu",
+  );
+  if (!invented.test(replyText)) return replyText;
+  const facts = factTexts.join(" ");
+  const factRule = new RegExp(`${who}[^.]{0,60}(saath|accompan|present|zaruri|zaroori|required|must)`, "iu");
+  const factRuleRev = /((accompanied by|saath aana|saath hona|guardian|parent)[^.]{0,40}(zaruri|zaroori|required|must|chahiye)|must be accompanied by|accompanied by (an adult|a parent|a guardian))/iu;
+  const factStrict = new RegExp(`${who}[^.]{0,60}(zaruri|zaroori|required|must)|must be accompanied`, "iu").test(facts);
+  const factPermissive = /(aa sakte|aa sakta|can come|are welcome)/iu.test(facts);
+  if ((factRule.test(facts) || factRuleRev.test(facts)) && !(factPermissive && !factStrict)) return replyText;
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  for (const sentence of sentences) {
+    if (!invented.test(sentence)) { kept.push(sentence); continue; }
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  let out = kept.join(" ").trim();
+  const asksAccompaniment = new RegExp(`(${who}[^.?!]{0,40}(saath|zaruri|zaroori|aana|present)|accompanied|parent|guardian)`, "iu").test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|saal|bacche|bachche|hoga|sakta|sakti|milega|chahiye|zaruri)\b/iu.test(`${replyText} ${customerMessage}`);
+  if (!out) {
+    return english
+      ? "The team will check and confirm this for you."
+      : "Ye baat team check karke confirm karegi.";
+  }
+  if (asksAccompaniment && !/(team|check|confirm)/iu.test(out)) {
+    out += english
+      ? " The team will check and confirm the accompaniment rule for you."
+      : " Bade ke saath wali baat team check karke confirm karegi.";
+  }
+  return out;
+}
+
 const hinglishMarkers = new Set(["hai", "hain", "hoga", "hogi", "karegi", "karega", "ghante", "pehle", "baad", "nahi", "nahin", "kya", "kitna", "kitne", "chahiye", "lagega", "milega", "se", "mein", "aur", "ka", "ki", "ke", "baje", "raat", "subah", "shaam", "din"]);
 
 /** True when an English reply was required but the model answered in Hinglish/Hindi. */
+/**
+ * Invented result-guarantee strip (offline 28 Dec round 33, DRAFT —
+ * not yet applied/tested; PC offline + execution-risk notice on the
+ * repo clone this run, so no test/build was run).
+ *
+ * Problem: clinic/gym/salon/coaching replies me model aksar facts se
+ * bahar "100% result milega / pakka theek ho jayega / guaranteed
+ * weight loss" jod deta hai. Ye sabse risky invented claim hai —
+ * customer usi bharose paisa deta hai, phir refund/dispute hota hai.
+ * Warranty guard (round 21-ish) product warranty cover karta hai,
+ * result/outcome guarantee nahi.
+ *
+ * Rule: facts me guarantee/result-promise ho to reply untouched.
+ * Facts silent hon to guarantee clause/sentence strip, baaki reply
+ * (price/process) rehta hai. Customer ne khud guarantee puchhi ho
+ * to invented haan ki jagah honest team-check line. Hedged line
+ * ("result person to person alag hota hai", "guarantee nahi de
+ * sakte") untouched — wo sahi jawab hai.
+ *
+ * Pipeline: stripInventedAccompaniment ke bahar wrap karo, i.e.
+ * stripInventedResultGuarantee(stripInventedAccompaniment(...),
+ * input.customerMessage, factTexts)
+ */
+export function stripInventedResultGuarantee(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const hedged = /(guarantee nahi|guarantee nahin|no guarantee|cannot guarantee|can't guarantee|result.{0,30}(alag|vary|depends|person to person)|har (kisi|insaan|person) (ka|ke liye).{0,20}(alag|fark))/iu;
+  if (hedged.test(replyText)) return replyText;
+  const invented = new RegExp(
+    "(" +
+    "100\\s*%\\s*(result|guarantee|theek|thik|fayda|faayda|success|asar|effect)|" +
+    "(result|fayda|faayda|asar|theek|thik|success|weight loss|wazan kam|selection|pass|placement)[^.?!]{0,30}(guarantee|guaranteed|pakka|100\\s*%)|" +
+    "(guarantee|guaranteed|pakka)[^.?!]{0,30}(result|theek|thik|fayda|faayda|asar|hoga|milega|ho jayega|weight|selection|pass)|" +
+    "pakka (theek|thik) ho jayega|" +
+    "guaranteed (result|results|weight loss|cure|success|selection|placement)|" +
+    "(cure|theek|thik) (hone ki|ki) guarantee" +
+    ")",
+    "iu",
+  );
+  if (!invented.test(replyText)) return replyText;
+  const facts = factTexts.join(" ");
+  const factPromise = /(guarantee|guaranteed|100\s*%\s*(result|success|theek|thik)|pakka (result|theek|thik|selection|pass))/iu;
+  if (factPromise.test(facts)) return replyText;
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  for (const sentence of sentences) {
+    if (!invented.test(sentence)) { kept.push(sentence); continue; }
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  let out = kept.join(" ").trim();
+  const asksGuarantee = /(guarantee|pakka|100\s*%|result milega|theek ho jayega|thik ho jayega)/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|saal|hoga|milega|chahiye|pakka|theek|thik)\b/iu.test(`${replyText} ${customerMessage}`);
+  if (!out) {
+    return english
+      ? "Results vary from person to person, so the team will check and confirm what to expect for you."
+      : "Result har kisi ke liye alag ho sakta hai, ye baat team check karke confirm karegi.";
+  }
+  if (asksGuarantee && !/(team|check|confirm|alag ho sakta)/iu.test(out)) {
+    out += english
+      ? " Results vary from person to person, so the team will check and confirm what to expect."
+      : " Result har kisi ke liye alag ho sakta hai, team check karke confirm karegi.";
+  }
+  return out;
+}
+
+/**
+ * Invented freebie strip (offline 29 Dec round 34, DRAFT — workspace
+ * draft, PC par apply pending; isolated harness me verify hua,
+ * repo/PC suite abhi nahi).
+ *
+ * Problem: facts me free kuch na ho tab bhi model aksar "consultation
+ * bilkul free hai / delivery free milegi / pehla session muft hai"
+ * jod deta hai. Customer usi bharose aata hai, counter par charge
+ * sunke dispute hota hai. Trial guard (round 25) sirf trial sawal
+ * par facts wali line jodta hai, invented free claim strip nahi
+ * karta; delivery-wording guard sirf free-limit wala case sudhaarta
+ * hai.
+ *
+ * Rule: facts me free/muft/complimentary ho to reply untouched
+ * (conditional free wala case bhi chhoda — conservative). Facts
+ * silent hon to invented free clause/sentence strip, price/baaki
+ * answer rehta hai. Negative sahi jawab ("free nahi hai, charge
+ * lagega") aur toll-free/sugar-free jaisi wording untouched.
+ * Customer ne khud free puchha ho to invented haan ki jagah honest
+ * team-check line.
+ *
+ * Pipeline: stripInventedResultGuarantee (round 33) ke bahar wrap
+ * karo, i.e. stripInventedFreebie(stripInventedResultGuarantee(...),
+ * input.customerMessage, factTexts)
+ */
+export function stripInventedFreebie(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const nouns = "(consultation|delivery|shipping|session|class|trial|demo|checkup|check-up|visit|parking|installation|service|entry|registration|admission|haircut|treatment|workout|sample|estimate|quotation|pickup|drop)";
+  const invented = new RegExp(
+    "(" +
+    `\\b(free|muft|complimentary)\\b[^.?!]{0,30}\\b${nouns}\\b|` +
+    `\\b${nouns}\\b[^.?!]{0,30}\\b(free|muft|complimentary)\\b|` +
+    "\\b(bilkul free|completely free|totally free|free of cost|free of charge|no charge|bina (koi )?charge|bina paise|muft me|muft mein)\\b|" +
+    "\\b(first|pehla|pehli)\\b[^.?!]{0,20}\\b(free|muft)\\b" +
+    ")",
+    "iu",
+  );
+  const harmless = /\b(toll-free|sugar-free|gluten-free|stress-free|hassle-free)\b/giu;
+  const negative = /(free nahi|free nahin|not free|no free|muft nahi|muft nahin|charge lagega|charge lagta hai|charges apply|paid hai)/iu;
+  const testable = (text: string) => text.replace(harmless, "");
+  if (!invented.test(testable(replyText))) return replyText;
+  const facts = factTexts.join(" ");
+  if (/\b(free|muft|complimentary)\b|bina (koi )?charge|no charge/iu.test(testable(facts))) return replyText;
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (negative.test(sentence) || !invented.test(testable(sentence))) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => !invented.test(testable(c)) && c.length > 8);
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksFree = /\b(free|muft|complimentary)\b|bina (koi )?charge|no charge/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|saal|hoga|milega|milegi|chahiye|muft|bilkul)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "Whether it is free or not, the team will check and confirm for you."
+    : "Free hai ya nahi, ye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksFree && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+/**
+ * Invented social-proof strip (offline 29 Dec round 35, DRAFT —
+ * workspace draft, PC par apply pending; isolated harness me verify
+ * hua, repo/PC suite abhi nahi).
+ *
+ * Problem: facts me rating/review/customer-count na ho tab bhi model
+ * aksar "Google par 4.9 rating hai / 5000+ happy customers hain /
+ * hazaaron students padh chuke hain / area ka best salon hai" jod
+ * deta hai. Ye jhootha bharosa hai — customer check kare to business
+ * ki credibility jaati hai, aur kai jagah aisi claim advertising
+ * rules me bhi galat hai.
+ *
+ * Rule: facts me rating/review/customer-count/award ka zikr ho to
+ * reply untouched (conservative). Facts silent hon to invented
+ * social-proof clause/sentence strip, price/baaki answer rehta hai.
+ * Hedged sahi jawab ("rating ki pakki jaankari nahi hai") aur sirf
+ * subjective "ye option aapke liye best rahega" untouched.
+ * Customer ne khud rating/review puchha ho to invented number ki
+ * jagah honest team-check line.
+ *
+ * Pipeline: stripInventedFreebie (round 34) ke bahar wrap karo, i.e.
+ * stripInventedSocialProof(stripInventedFreebie(...),
+ * input.customerMessage, factTexts)
+ */
+export function stripInventedSocialProof(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const people = "(customers|clients|students|patients|members|users|logon|logo|grahak|mareez|vidyarthi)";
+  const invented = new RegExp(
+    "(" +
+    "\\b\\d(\\.\\d)?\\s*(star|stars|rating)\\b|" +
+    "\\brating\\b[^.?!]{0,20}\\b\\d(\\.\\d)?\\b|" +
+    `\\b\\d[\\d,]*\\+\\s*(happy|santusht|satisfied)?\\s*${people}\\b|` +
+    `\\b\\d[\\d,]*\\s+(happy|santusht|satisfied)\\s+${people}\\b|` +
+    `\\b[1-9]\\d{2,}[\\d,]*\\s*${people}\\b|` +
+    `\\b(hazaaron|hazaron|hazaroon|thousands of|lakhs of|saikdon|sainkadon)\\s+${people}\\b|` +
+    "\\b\\d[\\d,]*\\+?\\s*(positive\\s+)?(reviews|review)\\b|" +
+    "\\b(award[- ]winning|award mila|puraskar mila)\\b|" +
+    "\\b(no\\.?\\s*1|number one|top[- ]rated)\\b|" +
+    "\\b(sabse best|sabse achha|sabse achhi|best)\\b[^.?!]{0,25}\\b(in|mein|me)\\b[^.?!]{0,20}\\b(city|area|sheher|shahar|locality|town)\\b" +
+    ")",
+    "iu",
+  );
+  const hedged = /(rating|review).{0,30}(nahi|nahin|not sure|pakki jaankari nahi|confirm nahi)|jaankari nahi hai|pata nahi/iu;
+  if (!invented.test(replyText)) return replyText;
+  const facts = factTexts.join(" ");
+  if (/\b(rating|reviews?|award|puraskar)\b|\d[\d,]*\+?\s*(happy\s+)?(customers|clients|students|patients|members)\b|hazaaron|hazaron/iu.test(facts)) return replyText;
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (hedged.test(sentence) || !invented.test(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksProof = /\b(rating|reviews?|feedback)\b|kitne (customers|students|log)/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|saal|hoga|milega|milegi|chahiye|kitne)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "The team will check and confirm the rating details for you."
+    : "Rating/review ki sahi jaankari team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksProof && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+/**
+ * Invented experience/qualification strip (offline 29 Dec round 36,
+ * DRAFT — workspace draft, PC par apply pending; isolated harness me
+ * verify hua, repo/PC suite abhi nahi).
+ *
+ * Problem: facts me experience/degree/certification na ho tab bhi
+ * model aksar "15 saal ka experience hai / humare stylist Dubai se
+ * trained hain / doctor MBBS, MD hain / certified expert hain /
+ * 2005 se chal raha hai" jod deta hai. Clinic/CA/coaching me ye
+ * sirf jhooth nahi, risky bhi hai — customer qualification dekh ke
+ * paisa deta hai.
+ *
+ * Rule: facts me experience/degree/certification/establishment ka
+ * zikr ho to reply untouched (conservative). Facts silent hon to
+ * invented credential clause/sentence strip, price/baaki answer
+ * rehta hai. Hedged sahi jawab ("experience ki pakki jaankari nahi")
+ * aur normal duration wording ("3 saal ka course", "2 saal ki
+ * warranty") untouched. Customer ne khud experience/qualification
+ * puchha ho to invented number ki jagah honest team-check line.
+ *
+ * Pipeline: stripInventedSocialProof (round 35) ke bahar wrap karo,
+ * i.e. stripInventedCredentials(stripInventedSocialProof(...),
+ * input.customerMessage, factTexts)
+ */
+export function stripInventedCredentials(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const invented = new RegExp(
+    "(" +
+    "\\b\\d{1,2}\\+?\\s*(saal|sal|years?|yrs?)\\b[^.?!]{0,25}\\b(experience|tajurba|anubhav)\\b|" +
+    "\\b(experience|tajurba|anubhav)\\b[^.?!]{0,20}\\b\\d{1,2}\\+?\\s*(saal|sal|years?|yrs?)\\b|" +
+    "\\b(certified|certification|pramanit)\\b[^.?!]{0,25}\\b(expert|trainer|stylist|doctor|consultant|professional|specialist|therapist|instructor)\\b|" +
+    "\\b(expert|trainer|stylist|doctor|consultant|specialist|therapist)\\b[^.?!]{0,20}\\b(certified|certification)\\b|" +
+    "\\b(mbbs|md|ms|bds|mds|bams|bhms|bpt|mpt|ca|cs|cma|phd|m\\.tech|b\\.tech|mba)\\b[^.?!]{0,20}\\b(doctor|degree|qualified|pass|kiye|kiya|hain|hai)\\b|" +
+    "\\b(doctor|degree)\\b[^.?!]{0,20}\\b(mbbs|md|ms|bds|mds|bams|bhms|phd)\\b|" +
+    "\\b(trained|training li|seekha|seekhi)\\b[^.?!]{0,25}\\b(dubai|london|singapore|usa|america|abroad|videsh|foreign)\\b|" +
+    "\\b(dubai|london|singapore|usa|america|abroad|videsh|foreign)\\b[^.?!]{0,20}\\b(trained|training)\\b|" +
+    "\\b(since|established|shuru hua|chal raha hai|chal rahi hai)\\b[^.?!]{0,15}\\b(19|20)\\d{2}\\b|" +
+    "\\b(19|20)\\d{2}\\b[^.?!]{0,15}\\b(se chal|se hai|se hain|since)\\b" +
+    ")",
+    "iu",
+  );
+  const hedged = /(experience|qualification|degree|tajurba).{0,30}(nahi|nahin|not sure|pakki jaankari nahi|confirm nahi)|jaankari nahi hai|pata nahi/iu;
+  if (!invented.test(replyText)) return replyText;
+  const facts = factTexts.join(" ");
+  if (/\b(experience|tajurba|anubhav|certified|certification|mbbs|bds|bams|bhms|phd|mba|degree|qualified|established|since\s+(19|20)\d{2})\b|\b\d{1,2}\+?\s*(saal|years?)\b[^.?!]{0,25}\b(experience|tajurba)\b/iu.test(facts)) return replyText;
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (hedged.test(sentence) || !invented.test(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b|\bke saath\b|\bwith\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksCred = /\b(experience|qualification|degree|certified|tajurba)\b|kitne saal|kab se/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|saal|hoga|milega|milegi|chahiye|kitne)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "The team will check and confirm the experience and qualification details for you."
+    : "Experience/qualification ki sahi jaankari team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksCred && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+/**
+ * Invented urgency/scarcity strip (offline 29 Dec round 37,
+ * DRAFT — workspace draft, PC par apply pending; isolated harness me
+ * verify hua, repo/PC suite abhi nahi).
+ *
+ * Problem: facts me slot/seat availability ya offer-expiry na ho
+ * tab bhi model aksar pressure line jod deta hai — "sirf 2 slot
+ * bache hain, jaldi book karo / offer sirf aaj ke liye hai, kal se
+ * price badh jayega / last chance hai / batch almost full hai".
+ * Ye invented scarcity customer ko galat jaldi me booking/payment
+ * karwati hai aur baad me slot/offer na mile to business par
+ * bharosa tootta hai.
+ *
+ * Rule: facts me scarcity/urgency/expiry ka zikr ho to reply
+ * untouched (conservative). Facts silent hon to invented urgency
+ * clause/sentence strip, price/baaki answer rehta hai. Hedged sahi
+ * jawab ("slot hai ya nahi team confirm karegi") aur normal
+ * acknowledgement ("jaldi confirm karke batate hain" — customer ki
+ * jaldi ka jawab, scarcity claim nahi) untouched. Customer ne khud
+ * slot availability/offer expiry puchhi ho to invented pressure ki
+ * jagah honest team-check line.
+ *
+ * Pipeline: stripInventedCredentials (round 36) ke bahar wrap karo,
+ * i.e. stripInventedUrgency(stripInventedCredentials(...),
+ * input.customerMessage, factTexts)
+ */
+export function stripInventedUrgency(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const invented = new RegExp(
+    "(" +
+    "\\b(sirf|only|bas)\\s+\\d{1,3}\\s*(slot|slots|seat|seats|room|rooms|table|tables|batch|batches|appointment|appointments)\\b|" +
+    "\\b\\d{1,3}\\s*(slot|slots|seat|seats|room|rooms|table|tables)\\b[^.?!]{0,20}\\b(bache|bacha|bachi|left|remaining|reh gaye|reh gaya)\\b|" +
+    "\\b(last chance|aakhri mauka|aakhri slot|last slot|last seat|aakhri seat)\\b|" +
+    "\\b(offer|discount|price|rate)\\b[^.?!]{0,30}\\b(sirf aaj|aaj hi khatm|aaj tak hi|today only|kal se badh|badha diya jayega|badh jayega|badh jayegi)\\b|" +
+    "\\b(sirf aaj ke liye|aaj hi ke liye|limited time offer|limited period offer|limited time|seats? limited|slots? limited)\\b|" +
+    "\\b(jaldi book karo|jaldi booking karo|book fast|hurry up|book now warna|jaldi karo warna)\\b|" +
+    "\\b(almost full|full hone wala|full hone wali|bharne wala hai|bharne wali hai|seats? full|slots? full)\\b[^.?!]{0,15}\\b(hai|hain|wala|wali|soon)?\\b" +
+    ")",
+    "iu",
+  );
+  const hedged = /(slot|seat|availability|offer).{0,35}(nahi|nahin|not sure|pakki jaankari nahi|confirm karegi|confirm karega|check karke)|jaankari nahi hai|pata nahi/iu;
+  if (!invented.test(replyText)) return replyText;
+  const facts = factTexts.join(" ");
+  if (/\b(sirf|only|limited|last chance|aakhri|almost full)\b[^.?!]{0,30}\b(slot|seat|offer|batch|room|table)\b|\b(slot|seat|offer|batch)\b[^.?!]{0,30}\b(bache|limited|aaj tak|valid|expiry|khatm)\b|\boffer\b[^.?!]{0,25}\b(tak|valid|khatm)\b/iu.test(facts)) return replyText;
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (hedged.test(sentence) || !invented.test(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b|\bwarna\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksAvailability = /\b(slot|seat|availability|available|offer)\b|kab tak|kitne bache|jagah hai/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|saal|hoga|milega|milegi|chahiye|kitne|bache|karo|warna|jayega|jayegi|aap|kaise|kal|aaj)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "The team will check and confirm the latest availability for you."
+    : "Slot/offer ki sahi jaankari team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksAvailability && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
 export function replyLanguageMismatch(replyText: string, expected: "en" | "hi" | "hinglish"): boolean {
   if (expected !== "en") return false;
   if (/[\u0900-\u097f]/u.test(replyText)) return true;
@@ -1651,7 +2079,7 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
   const modelEmpatheticPolicy = /(sorry|maaf|khed)/iu.test(response.replyText) && /(wapas|badal|exchange|warranty|estimate|approval|charge|refund|din ke andar|ghante pehle)/iu.test(response.replyText);
   const baseModelReply = estimateAsk && guaranteeRefusalPattern.test(response.replyText)
     ? estimateReply
-    : appendGstInvoiceLine(appendAgeLimitLine(appendStaffPreferenceLine(appendDocumentsLine(appendTrialLine(appendEmiLine(appendMinimumOrderLine(appendWarrantyLine(appendRefundExchangeLine(appendHomeServiceLine(appendDurationLine(appendWalkInLine(appendParkingLine(appendAddressLine(appendOpeningHoursLine(appendVariantPricesLine(appendKeepBookingAckLine(appendBudgetOptionLine(appendClarifyOptionsLine(appendPersonalNumberRefusalLine(appendReschedulePolicyLine(appendPromptRefusalLine(appendPaymentMethodLine(appendDiscountCapLine(appendRequestNoteLine(appendCancelPolicyLine(appendQuantityTotal(appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(verifyAdvanceBase(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(stripCitationIds(response.replyText), input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts);
+    : stripInventedUrgency(stripInventedCredentials(stripInventedSocialProof(stripInventedFreebie(stripInventedResultGuarantee(stripInventedAccompaniment(appendGstInvoiceLine(appendAgeLimitLine(appendStaffPreferenceLine(appendDocumentsLine(appendTrialLine(appendEmiLine(appendMinimumOrderLine(appendWarrantyLine(appendRefundExchangeLine(appendHomeServiceLine(appendDurationLine(appendWalkInLine(appendParkingLine(appendAddressLine(appendOpeningHoursLine(appendVariantPricesLine(appendKeepBookingAckLine(appendBudgetOptionLine(appendClarifyOptionsLine(appendPersonalNumberRefusalLine(appendReschedulePolicyLine(appendPromptRefusalLine(appendPaymentMethodLine(appendDiscountCapLine(appendRequestNoteLine(appendCancelPolicyLine(appendQuantityTotal(appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(verifyAdvanceBase(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(stripCitationIds(response.replyText), input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts);
   // Payment rescue: models sometimes claim "payment ki jankari nahi hai" even
   // when the facts state the payment methods. Answer with the fact sentence.
   const paymentAsk = /\b(payment|upi|paytm|gpay|phonepe|card se|cash)\b/iu.test(input.customerMessage);
