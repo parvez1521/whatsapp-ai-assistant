@@ -590,10 +590,21 @@ export function verifyAdvanceBase(replyText: string, customerMessage: string, re
     .flatMap((sentence) => [...sentence.matchAll(/(?<![\d,])(\d[\d,]*(?:\.\d+)?)(?!\s*(?:%|percent|pratishat|saal|years?|ghante|hours?|minute|baje|log|baar)\b)/giu)]
       .map((m) => Number(m[1].replace(/,/g, ""))).filter((v) => v >= 100));
   const pick = (list: number[]) => list.find(provable) ?? list.find((v) => Math.abs(v - expected) <= 1) ?? 0;
-  const stated = [...adjacent, ...replyAmounts, ...plainCandidates].find(provable) ?? pick(adjacent) ?? pick(replyAmounts);
-  if (!(stated > 0) || Math.abs(stated - expected) <= 1) return replyText;
-  const wrongBases = [...new Set(amounts.filter((base) => base !== itemsTotal && base > stated && Math.abs(base * percent / 100 - stated) <= 1))];
-  if (!wrongBases.length) return replyText;
+  let stated = [...adjacent, ...replyAmounts, ...plainCandidates].find(provable) ?? pick(adjacent) ?? pick(replyAmounts);
+  // Round 50 (30 Dec pc48 retest, T036): model discounted total ko hi
+  // advance bol deta hai — "50 percent advance Rs 4950" jabki sahi
+  // advance Rs 2750 hai. Advance-adjacent amount expected se bada,
+  // items total se chhota aur history me discounted total ke roop me
+  // maujood ho to wo galat label hai, sahi advance se badlo.
+  let labelWrong = false;
+  if (!(stated > 0) || Math.abs(stated - expected) <= 1) {
+    const historyAmounts = [...history.join("\n").matchAll(/(?:Rs\.?|₹)\s*([\d,]+(?:\.\d+)?)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
+    const lw = adjacent.find((v) => Math.abs(v - expected) > 1 && v > expected && v < itemsTotal && historyAmounts.includes(v));
+    if (!lw) return replyText;
+    stated = lw; labelWrong = true;
+  }
+  const wrongBases = labelWrong ? [] : [...new Set(amounts.filter((base) => base !== itemsTotal && base > stated && Math.abs(base * percent / 100 - stated) <= 1))];
+  if (!wrongBases.length && !labelWrong) return replyText;
   const english = !/(hai|hoga|padega|lagega|dena|baaki)/iu.test(replyText);
   const note = english
     ? `Note: the discount is yet to be confirmed by the team, so the advance is ${percent}% of the items total Rs ${itemsTotal} = Rs ${expected}, and the rest is payable after the work.`
@@ -1732,7 +1743,7 @@ export function stripInventedAccompaniment(replyText: string, customerMessage: s
   const kept: string[] = [];
   for (const sentence of sentences) {
     if (!invented.test(sentence)) { kept.push(sentence); continue; }
-    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
     const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
     if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
   }
@@ -1800,7 +1811,7 @@ export function stripInventedResultGuarantee(replyText: string, customerMessage:
   const kept: string[] = [];
   for (const sentence of sentences) {
     if (!invented.test(sentence)) { kept.push(sentence); continue; }
-    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
     const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
     if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
   }
@@ -1868,7 +1879,7 @@ export function stripInventedFreebie(replyText: string, customerMessage: string,
   for (const sentence of sentences) {
     if (negative.test(sentence) || !invented.test(testable(sentence))) { kept.push(sentence); continue; }
     stripped = true;
-    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
     const good = clauses.filter((c) => !invented.test(testable(c)) && c.length > 8);
     if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
   }
@@ -1935,7 +1946,7 @@ export function stripInventedSocialProof(replyText: string, customerMessage: str
   for (const sentence of sentences) {
     if (hedged.test(sentence) || !invented.test(sentence)) { kept.push(sentence); continue; }
     stripped = true;
-    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
     const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
     if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
   }
@@ -2001,7 +2012,7 @@ export function stripInventedCredentials(replyText: string, customerMessage: str
   for (const sentence of sentences) {
     if (hedged.test(sentence) || !invented.test(sentence)) { kept.push(sentence); continue; }
     stripped = true;
-    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b|\bke saath\b|\bwith\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\bke saath\b|\bwith\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
     const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
     if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
   }
@@ -2066,7 +2077,7 @@ export function stripInventedUrgency(replyText: string, customerMessage: string,
   for (const sentence of sentences) {
     if (hedged.test(sentence) || !invented.test(sentence)) { kept.push(sentence); continue; }
     stripped = true;
-    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b|\bwarna\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\bwarna\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
     const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
     if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
   }
@@ -2127,7 +2138,7 @@ export function stripInventedWarranty(replyText: string, customerMessage: string
   for (const sentence of sentences) {
     if (hedged.test(sentence) || !invented.test(sentence)) { kept.push(sentence); continue; }
     stripped = true;
-    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
     const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
     if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
   }
@@ -2193,7 +2204,7 @@ export function stripInventedAgeThreshold(replyText: string, customerMessage: st
     const num = m[2] ?? m[6] ?? m[8] ?? m[12];
     if (num && factAges.has(num)) { kept.push(sentence); continue; }
     stripped = true;
-    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
     const good = clauses.map((c) => {
       const cm = c.match(threshold);
       if (!cm) return c;
@@ -2282,7 +2293,7 @@ export function stripInventedDiscount(replyText: string, customerMessage: string
   for (const sentence of sentences) {
     if (negative.test(sentence) || hedged.test(sentence) || !invented.test(sentence)) { kept.push(sentence); continue; }
     stripped = true;
-    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
     const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
     if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
   }
@@ -2363,7 +2374,7 @@ export function stripInventedDeliveryTime(replyText: string, customerMessage: st
     }
     stripped = true;
     const clauses = sentence.replace(/[.?!]+$/u, "")
-      .split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b)\s*/iu)
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b)\s*/iu)
       .map((t) => t.trim()).filter(Boolean);
     const good = clauses.filter((clause) =>
       !claimedIn(clause).some((name) => !grounded.has(name)) && clause.length > 3);
@@ -2444,7 +2455,7 @@ export function stripInventedTaxClaim(replyText: string, customerMessage: string
     }
     stripped = true;
     const clauses = sentence.replace(/[.?!]+$/u, "")
-      .split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b)\s*/iu)
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b)\s*/iu)
       .map((t) => t.trim()).filter(Boolean);
     const good = clauses.filter((clause) =>
       !claimedIn(clause).some((name) => !grounded.has(name)) && clause.length > 3);
@@ -2535,7 +2546,7 @@ export function stripInventedPaymentMethod(replyText: string, customerMessage: s
     }
     stripped = true;
     const clauses = sentence.replace(/[.?!]+$/u, "")
-      .split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b)\s*/iu)
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b)\s*/iu)
       .map((t) => t.trim()).filter(Boolean);
     const good: string[] = [];
     for (const clause of clauses) {
@@ -2565,6 +2576,1856 @@ export function stripInventedPaymentMethod(replyText: string, customerMessage: s
   if (!out) return honest;
   const groundedLeft = claimedIn(out).some((name) => grounded.has(name));
   if (asksPayment && !groundedLeft && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+/**
+ * Invented refund/exchange/return promise strip (offline 30 Dec
+ * round 46, DRAFT — workspace draft, PC par apply pending; isolated
+ * harness me verify hua, repo/PC suite abhi nahi).
+ *
+ * Problem: appendRefundExchangeLine sirf customer ke sawal par facts
+ * wali policy line jodta tha, lekin model khud pakka bol sakta tha
+ * "7 din me full refund milega / paisa wapas mil jayega / exchange
+ * ho jayega / bina sawal return kar sakte hain" jab facts me refund/
+ * exchange/return policy kuch bhi na ho. Ye sabse mehenga invented
+ * vaada hai — customer usi bharose kharidta hai, phir paisa wapas
+ * na mile to jhagda/refund dispute pakka.
+ *
+ * Rule: per-type grounding (refund fact exchange ko ground nahi
+ * karti, exchange fact refund ko nahi). Grounded claim rehti hai,
+ * ungrounded pakki claim strip, price clause bachta hai. Duration
+ * (7 din), full/100% aur bina-sawal wali baat ko apni grounding
+ * chahiye — facts me sirf "refund milta hai" ho to "30 din me full
+ * refund" phir bhi strip. Cancel-refund sentence cancel guards ka
+ * area hai, untouched. Negated ("refund nahi milta") aur hedged
+ * ("refund hai ya nahi team confirm karegi") untouched; hedge
+ * claim se chipka hona chahiye, alag booking-confirm clause hedge
+ * nahi hai. Customer ne khud refund/exchange puchha ho aur koi
+ * grounded claim na bache to honest team-check line.
+ *
+ * Pipeline: stripInventedDeliveryTime (round 45) ke bahar,
+ * correctServicePrices ke andar wrap karo, i.e.
+ * correctServicePrices(stripInventedRefundExchange(
+ *   stripInventedDeliveryTime(...), input.customerMessage, factTexts),
+ *   factTexts)
+ */
+export function stripInventedRefundExchange(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const promise = "(milega|milegi|mil jayega|mil jayegi|milta hai|milti hai|hoga|hogi|ho jayega|ho jayegi|kar denge|kar diya jayega|de denge|available hai|available|policy hai|will be|you will|within|andar)";
+  const types: Array<[string, RegExp, RegExp]> = [
+    ["refund",
+      new RegExp(`\\b(refund|money[- ]?back|paisa wapas|paise wapas|amount wapas)\\b[^.?!]{0,45}\\b${promise}\\b|\\b(full|poora|pura|100\\s*%)\\b[^.?!]{0,25}\\b(refund|money[- ]?back)\\b|\\b\\d{1,3}\\s*(din|days?)\\b[^.?!]{0,35}\\b(refund|paisa wapas|paise wapas)\\b|\\b(refund|paisa wapas|paise wapas)\\b[^.?!]{0,30}\\b\\d{1,3}\\s*(din|days?)\\b`, "iu"),
+      /\b(refund|money[- ]?back|paisa wapas|paise wapas|amount wapas)\b/iu],
+    ["exchange",
+      new RegExp(`\\b(exchange|badli)\\b[^.?!]{0,45}\\b${promise}\\b|\\bbadal\\s+(diya jayega|denge|ho jayega|milega)\\b|\\b\\d{1,3}\\s*(din|days?)\\b[^.?!]{0,35}\\b(exchange|badli)\\b|\\b(exchange|badli)\\b[^.?!]{0,30}\\b\\d{1,3}\\s*(din|days?)\\b`, "iu"),
+      /\b(exchange|badli|badal)\b/iu],
+    ["return",
+      new RegExp(`\\breturn\\b[^.?!]{0,40}\\b(kar sakte|kar sakta|kar sakti|ho jayega|hoga|policy hai|available hai|accept karte|accept hoga|within|andar)\\b|\\bwapas kar sakte\\b|\\b\\d{1,3}\\s*(din|days?)\\b[^.?!]{0,35}\\breturn\\b`, "iu"),
+      /\b(return|wapas kar)\b/iu],
+  ];
+  const claimedIn = (text: string) => types.filter(([, re]) => re.test(text)).map(([name]) => name);
+  if (!claimedIn(replyText).length) return replyText;
+  // Per-type grounding. Negated fact ("refund nahi milta") aur
+  // cancel-only fact ("cancel par refund") non-cancel claim ko
+  // ground nahi karti.
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded = new Set<string>();
+  const factDurations = new Map<string, Set<string>>();
+  const factFull = new Set<string>();
+  const factNoQuestions = new Set<string>();
+  for (const clause of factClauses) {
+    if (/\bcancel/iu.test(clause)) continue;
+    for (const [name, , wordRe] of types) {
+      if (!wordRe.test(clause)) continue;
+      if (/\b(nahi|nahin|not|no)\b[^.?!]{0,25}\b(refund|exchange|return|badli|wapas)\b|\b(refund|exchange|return|badli)\b[^.?!]{0,25}\b(nahi|nahin|not)\b/iu.test(clause)) continue;
+      grounded.add(name);
+      const durs = factDurations.get(name) ?? new Set<string>();
+      for (const m of clause.matchAll(/\b(\d{1,3})\s*(din|days?)\b/giu)) durs.add(m[1]);
+      factDurations.set(name, durs);
+      if (/\b(full|poora|pura|100\s*%)\b/iu.test(clause)) factFull.add(name);
+      if (/bina (koi )?sawal|no questions asked/iu.test(clause)) factNoQuestions.add(name);
+    }
+  }
+  const sentenceUngrounded = (sentence: string): boolean => {
+    if (/\bcancel/iu.test(sentence)) return false;
+    if (/\b(refund|exchange|return|badli|paisa wapas|paise wapas)\b[^.?!]{0,30}\b(nahi|nahin|not available)\b/iu.test(sentence)) return false;
+    const hedged = /\b(refund|exchange|return|badli|paisa wapas)\b[^.?!]{0,35}\b(hai ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\b[^.?!]{0,40}\b(team|confirm|check)\b|\bteam\b[^.?!]{0,40}\b(refund|exchange|return)\b[^.?!]{0,30}\b(confirm|check)\b|\b(refund|exchange|return)\b[^.?!]{0,30}\b(jaankari nahi|jankari nahi|pata nahi)\b/iu;
+    if (hedged.test(sentence)) return false;
+    for (const name of claimedIn(sentence)) {
+      if (!grounded.has(name)) return true;
+      const durs = [...sentence.matchAll(/\b(\d{1,3})\s*(din|days?)\b/giu)].map((m) => m[1]);
+      if (durs.some((d) => !(factDurations.get(name)?.has(d)))) return true;
+      if (/\b(full|poora|pura|100\s*%)\b[^.?!]{0,25}\b(refund|money[- ]?back)\b|\b(refund|money[- ]?back)\b[^.?!]{0,20}\b(full|poora|pura)\b/iu.test(sentence) && !factFull.has(name)) return true;
+      if (/bina (koi )?sawal|no questions asked/iu.test(sentence) && !factNoQuestions.has(name)) return true;
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => !sentenceUngrounded(c) && !claimedIn(c).length && c.length > 3);
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksPolicy = /\b(refund|exchange|return|badli|money[- ]?back|paisa wapas|paise wapas)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|paisa|paise|din|wapas)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For refund/exchange details, the team will check and confirm for you."
+    : "Refund/exchange ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  const groundedLeft = claimedIn(out).some((name) => grounded.has(name));
+  if (asksPolicy && !groundedLeft && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+/**
+ * Invented EMI / instalment promise strip (offline 30 Dec round 47,
+ * DRAFT — workspace draft, PC par apply pending; isolated harness me
+ * verify hua, repo/PC suite abhi nahi).
+ *
+ * Problem: appendEmiLine sirf customer ke sawal par facts wali EMI
+ * line jodta tha, lekin model khud pakka bol sakta tha "no-cost EMI
+ * available hai / 12 mahine ki kist me de sakte hain / sirf
+ * Rs 833/month padega" jab facts me EMI/kist ka kuch bhi na ho.
+ * Customer usi bharose aata hai, phir counter par poori rakam
+ * maangi jaaye to sale bhi jaati hai aur bharosa bhi.
+ *
+ * Rule: EMI/kist/instalment claim ko facts me EMI/kist wali clause
+ * chahiye. Payment-method (UPI/card) ya advance wali fact EMI ko
+ * ground nahi karti. No-cost/0%/interest-free, mahino/kisto ki
+ * sankhya aur monthly rakam ko apni grounding chahiye — facts me
+ * sirf "EMI available hai" ho to "12 mahine no-cost EMI
+ * Rs 833/month" phir bhi strip. Subscription wali monthly price
+ * ("gym plan Rs 999/month hai") instalment nahi hai, untouched.
+ * Course duration ("3 mahine ka course") aur advance sentence
+ * untouched. Negated ("EMI nahi milti") aur hedged ("EMI hai ya
+ * nahi team confirm karegi") untouched; hedge claim se chipka hona
+ * chahiye, alag booking-confirm clause hedge nahi hai. Customer ne
+ * khud EMI puchha ho aur koi grounded claim na bache to honest
+ * team-check line.
+ *
+ * Pipeline: stripInventedRefundExchange (round 46) ke bahar,
+ * correctServicePrices ke andar wrap karo, i.e.
+ * correctServicePrices(stripInventedEmi(
+ *   stripInventedRefundExchange(...), input.customerMessage,
+ *   factTexts), factTexts)
+ */
+export function stripInventedEmi(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const emiWord = "(emi|instal+ments?|kist|qist)";
+  const claim = new RegExp(
+    "\\b" + emiWord + "\\b[^.?!]{0,45}\\b(available|milegi|milega|mil jayegi|mil jayega|hai|hogi|hoga|par|me|mein|de sakte|de sakta|de sakti|kar sakte|option|facility|suvidha)\\b" +
+    "|\\b(no[- ]?cost|zero[- ]?cost|interest[- ]?free|0\\s*%\\s*interest|bina byaj|bina interest)\\b[^.?!]{0,30}\\b" + emiWord + "\\b" +
+    "|\\b\\d{1,2}\\s*(mahine|mahino|months?|kist|instal+ments?)\\b[^.?!]{0,35}\\b" + emiWord + "\\b" +
+    "|\\b" + emiWord + "\\b[^.?!]{0,35}\\b\\d{1,2}\\s*(mahine|mahino|months?)\\b" +
+    "|\\b(kist|instal+ments?)\\s*(me|mein|par)\\b[^.?!]{0,30}\\b(de|dena|payment|pay|bhar)\\b" +
+    "|\\bmonthly\\b[^.?!]{0,25}\\b(payment|kist|instal+ment)\\b[^.?!]{0,30}\\b(de sakte|de sakta|de sakti|kar sakte|hogi|hoga|padega|padegi)\\b" +
+    "|\\bpart payment\\b[^.?!]{0,30}\\b(kar sakte|de sakte|available|hai|hoga)\\b" +
+    "|\\b(rs\\.?|₹|inr)\\s*[\\d,]+\\s*(\\/|per\\s*)\\s*(month|mahina)\\b[^.?!]{0,25}\\b" + emiWord + "\\b" +
+    "|\\b" + emiWord + "\\b[^.?!]{0,35}\\b(rs\\.?|₹|inr)\\s*[\\d,]+",
+    "iu",
+  );
+  if (!claim.test(replyText)) return replyText;
+  // Grounding: EMI/kist wali non-negated fact clause. Advance-only
+  // aur payment-method clause EMI ko ground nahi karti.
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  let grounded = false;
+  let factNoCost = false;
+  const factCounts = new Set<string>();
+  for (const clause of factClauses) {
+    if (!new RegExp("\\b" + emiWord + "\\b", "iu").test(clause)) continue;
+    if (/\b(emi|instal+ments?|kist|qist)\b[^.?!]{0,25}\b(nahi|nahin|not|no)\b|\b(nahi|nahin|not|no(?![- ]cost))\b[^.?!]{0,25}\b(emi|instal+ments?|kist|qist)\b/iu.test(clause)) continue;
+    grounded = true;
+    if (/\b(no[- ]?cost|zero[- ]?cost|interest[- ]?free|0\s*%\s*interest|bina byaj|bina interest)\b/iu.test(clause)) factNoCost = true;
+    for (const m of clause.matchAll(/\b(\d{1,2})\s*(mahine|mahino|months?|kist|instal+ments?)\b/giu)) factCounts.add(m[1]);
+  }
+  const factNumbers = new Set(
+    [...factTexts.join(" ").matchAll(/[\d,]{3,}/gu)].map((m) => m[0].replace(/,/gu, "")),
+  );
+  const sentenceUngrounded = (sentence: string): boolean => {
+    if (!claim.test(sentence)) return false;
+    if (/\b(emi|instal+ments?|kist|qist|part payment)\b[^.?!]{0,30}\b(nahi|nahin|not available|available nahi)\b/iu.test(sentence)) return false;
+    const hedged = /\b(emi|instal+ments?|kist|qist)\b[^.?!]{0,35}\b(hai ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\b[^.?!]{0,40}\b(team|confirm|check)\b|\bteam\b[^.?!]{0,40}\b(emi|instal+ments?|kist)\b[^.?!]{0,30}\b(confirm|check)\b|\b(emi|instal+ments?|kist)\b[^.?!]{0,30}\b(jaankari nahi|jankari nahi|pata nahi)\b/iu;
+    if (hedged.test(sentence)) return false;
+    if (!grounded) return true;
+    if (/\b(no[- ]?cost|zero[- ]?cost|interest[- ]?free|0\s*%\s*interest|bina byaj|bina interest)\b/iu.test(sentence) && !factNoCost) return true;
+    const counts = [...sentence.matchAll(/\b(\d{1,2})\s*(mahine|mahino|months?|kist|instal+ments?)\b/giu)].map((m) => m[1]);
+    if (counts.some((c) => !factCounts.has(c))) return true;
+    const monthlyAmounts = [...sentence.matchAll(/\b(?:rs\.?|₹|inr)\s*([\d,]+)\s*(?:\/|per\s*)\s*(?:month|mahina)\b/giu)]
+      .map((m) => m[1].replace(/,/gu, ""));
+    if (monthlyAmounts.some((a) => !factNumbers.has(a))) return true;
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => !sentenceUngrounded(c) && !claim.test(c) && c.length > 3
+      && !new RegExp("\\b" + emiWord + "\\b", "iu").test(c)
+      && !/\b(?:rs\.?|₹|inr)\s*[\d,]+\s*(?:\/|per\s*)\s*(?:month|mahina)\b/iu.test(c)
+      && !/^(de|kar) (sakte|sakta|sakti)\b/iu.test(c));
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksEmi = /(\bemi\b|instal+ments?|kist|qist|monthly (payment|de sakte|dena)|part payment|tukdo me|hisso me (payment|de))/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|kist|mahine|sakta|sakti|sakte)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For EMI/installment details, the team will check and confirm for you."
+    : "EMI/kist ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksEmi && !grounded && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 49: invented app/website/online-booking channel guard.
+// Facts channel par silent hon tab bhi model "hamari app se book
+// kar lo / website par order ho jayega / online booking available
+// hai / link par click karke book karo" invent kar sakta tha.
+// Per-channel grounding: app fact website ko ground nahi karti,
+// website fact app ko nahi. Online payment (UPI) channel claim
+// nahi hai. WhatsApp khud asal channel hai, kabhi strip nahi.
+// Negated aur claim-bound hedged reply untouched.
+export function stripInventedChannel(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const channelWord = {
+    app: "(app|application)",
+    website: "(website|web ?site|site par|site pe)",
+    online: "(online booking|online order|online book|online slot)",
+    link: "(link par|link pe|link se|booking link|order link)",
+  } as const;
+  const claimFor = (word: string) => new RegExp(
+    "\\b" + word + "\\b[^.?!]{0,45}\\b(book|booking|order|kar sakte|kar sakta|kar sakti|ho jayega|ho jayegi|ho sakta|available|milega|milegi|download|click|karo|kar lo|kar lijiye|hai|hoga)\\b" +
+    "|\\b(book|booking|order)\\b[^.?!]{0,30}\\b" + word + "\\b" +
+    "|\\b(download|click)\\b[^.?!]{0,30}\\b" + word + "\\b",
+    "iu",
+  );
+  const kinds = ["app", "website", "online", "link"] as const;
+  const claims = {
+    app: claimFor(channelWord.app),
+    website: claimFor(channelWord.website),
+    online: claimFor(channelWord.online),
+    link: claimFor(channelWord.link),
+  };
+  if (!kinds.some((k) => claims[k].test(replyText))) return replyText;
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded: Record<(typeof kinds)[number], boolean> = { app: false, website: false, online: false, link: false };
+  for (const kind of kinds) {
+    const word = channelWord[kind];
+    for (const clause of factClauses) {
+      if (!new RegExp("\\b" + word + "\\b", "iu").test(clause)) continue;
+      if (new RegExp("\\b" + word + "\\b[^.?!]{0,30}\\b(nahi|nahin|not available|band hai)\\b|\\b(no|not|nahi)\\b[^.?!]{0,20}\\b" + word + "\\b", "iu").test(clause)) continue;
+      grounded[kind] = true;
+    }
+  }
+  const sentenceUngrounded = (sentence: string): boolean => {
+    for (const kind of kinds) {
+      const word = channelWord[kind];
+      if (!claims[kind].test(sentence)) continue;
+      if (new RegExp("\\b" + word + "\\b[^.?!]{0,30}\\b(nahi hai|nahin hai|nahi hota|not available|band hai)\\b", "iu").test(sentence)) continue;
+      const hedged = new RegExp(
+        "\\b" + word + "\\b[^.?!]{0,40}\\b(hai ya nahi|hoga ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check)\\b" +
+        "|\\bteam\\b[^.?!]{0,40}\\b" + word + "\\b[^.?!]{0,30}\\b(confirm|check)\\b" +
+        "|\\b" + word + "\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi)\\b",
+        "iu",
+      );
+      if (hedged.test(sentence)) continue;
+      if (!grounded[kind]) return true;
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => !sentenceUngrounded(c) && c.length > 3
+      && !/\b(app|application|website|online booking|online order|link)\b/iu.test(c));
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksChannel = /\b(app|website|online booking|online order|link)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For app/website booking, the team will check and confirm for you. You can also book right here on WhatsApp."
+    : "App/website booking ki jaankari ke liye team check karke confirm karegi. Aap yahi WhatsApp par bhi booking kar sakte hain.";
+  if (!out) return honest;
+  if (asksChannel && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 51: invented branch/outlet/centre guard.
+// Facts branch par silent hon tab bhi model "hamari 5 branches
+// hain / dusri branch Bandra me hai / nearby branch hai / dusra
+// outlet ya center hai" invent kar sakta tha — customer galat
+// jagah pahunch jata hai. Per-kind grounding (round49 channel
+// pattern): branch fact outlet/centre claim ko ground nahi
+// karti, aur ek single address fact to branch claim ko bilkul
+// ground nahi karti (address hona dusri branch hona nahi hai).
+// Count ko apni grounding chahiye: facts me "3 branches" hon to
+// "5 branches" phir bhi strip; facts me branch bina count ke ho
+// to bada count claim strip. Location bhi: facts me Andheri
+// branch ho to "dusri branch Bandra me hai" strip. "Sirf ek hi
+// branch hai" / negated ("koi dusri branch nahi hai") aur
+// claim-bound hedged ("branch hai ya nahi team confirm karegi")
+// reply untouched. Sirf "branch" shabd bina multiplicity claim
+// ke (customer echo: "branch ka address ... hai") untouched.
+// Clause salvage: price/address clause bachta hai. Customer ne
+// branch puchha ho aur grounded claim na bache to honest
+// team-check line (Hinglish/English).
+//
+// Pipeline: stripInventedChannel (round 49) ke bahar,
+// correctServicePrices ke andar wrap karo, i.e.
+// correctServicePrices(stripInventedBranch(
+//   stripInventedChannel(...), input.customerMessage, factTexts),
+//   factTexts)
+export function stripInventedBranch(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const kindWord = {
+    branch: "branch(?:es)?",
+    outlet: "outlets?",
+    centre: "(?:centre|center)s?",
+  } as const;
+  const kinds = ["branch", "outlet", "centre"] as const;
+  type Kind = (typeof kinds)[number];
+  const countWords: Record<string, string> = {
+    ek: "1", one: "1", do: "2", two: "2", teen: "3", tin: "3", three: "3",
+    chaar: "4", char: "4", four: "4", paanch: "5", panch: "5", five: "5",
+    chhe: "6", chhah: "6", six: "6", saat: "7", seven: "7", aath: "8",
+    eight: "8", nau: "9", nine: "9", das: "10", ten: "10",
+    gyarah: "11", barah: "12", dono: "2",
+  };
+  const countAlt = `(?:\\d{1,2}|${Object.keys(countWords).join("|")})`;
+  const otherAlt = "(?:dusri|dusra|doosri|doosra|another|other|nearby|nearest|nazdiki|nazdeeki|paas wali|paas wala|second|teesri|teesra|third|nayi|naya|new)";
+  const claimFor = (word: string) => new RegExp(
+    `\\b${countAlt}\\s+(?:hi\\s+)?${word}\\b` +
+    `|\\b${word}\\b[^.?!]{0,15}\\b(?:total\\s+)?\\d{1,2}\\b[^.?!]{0,10}\\b(?:hai|hain|are)\\b` +
+    `|\\b${otherAlt}\\s+${word}\\b` +
+    `|\\b${word}\\b[^.?!]{0,20}\\b(?:bhi hai|bhi hain|aur bhi|nearby|paas me|nazdeek|khul gayi|khul gaya|open ho gayi|open ho gaya|opened)\\b` +
+    `|\\b(?:sabhi|saari|all|har|every)\\s+${word}\\b` +
+    `|\\b${word}\\b[^.?!]{0,20}\\b(?:available|hai|hain|are)\\b[^.?!]{0,20}\\b(?:nearby|paas me|nazdeek)\\b`,
+    "iu",
+  );
+  // Plural + hai/hain bhi multiplicity claim hai ("branches hain"),
+  // lekin singular "branch hai" sirf maujoodgi hai, claim nahi.
+  const pluralClaimFor = (word: string) => new RegExp(
+    `\\b${word.replace("(?:es)?", "es").replace("s?", "s")}\\b[^.?!]{0,25}\\b(?:hai|hain|are|available)\\b`,
+    "iu",
+  );
+  const claims = {
+    branch: claimFor(kindWord.branch),
+    outlet: claimFor(kindWord.outlet),
+    centre: claimFor(kindWord.centre),
+  };
+  const pluralClaims = {
+    branch: pluralClaimFor(kindWord.branch),
+    outlet: pluralClaimFor(kindWord.outlet),
+    centre: pluralClaimFor(kindWord.centre),
+  };
+  // Sirf jagah + kind ("Bandra branch par aa jaiye") multiplicity
+  // claim nahi hai — wo maujooda dukaan ka reference ho sakta hai.
+  // Location sirf claim ke andar detail ke roop me check hoti hai.
+  const hasClaim = (text: string, kind: Kind): boolean =>
+    claims[kind].test(text) || pluralClaims[kind].test(text);
+  if (!kinds.some((k) => hasClaim(replyText, k))) return replyText;
+
+  const countsIn = (text: string, kind: Kind): Set<string> => {
+    const word = kindWord[kind];
+    const out = new Set<string>();
+    for (const m of text.matchAll(new RegExp(`\\b(${countAlt})\\s+(?:hi\\s+)?${word}\\b`, "giu"))) {
+      const raw = m[1].toLowerCase();
+      out.add(countWords[raw] ?? raw.replace(/^0+(?=\d)/u, ""));
+    }
+    for (const m of text.matchAll(new RegExp(`\\b${word}\\b[^.?!]{0,15}\\b(?:total\\s+)?(\\d{1,2})\\b[^.?!]{0,10}\\b(?:hai|hain|are)\\b`, "giu"))) {
+      out.add(m[1].replace(/^0+(?=\d)/u, ""));
+    }
+    return out;
+  };
+  const negated = (text: string, kind: Kind): boolean => {
+    const word = kindWord[kind];
+    return new RegExp(
+      `\\b${word}\\b\\s+(?:nahi|nahin)\\b` +
+      `|\\b${word}\\b[^.,?!]{0,25}\\b(?:nahi hai|nahin hai|nahi hain|not available|nahi hoga)\\b` +
+      `|\\b(?:koi|no|not|nahi|nahin)\\b[^.,?!]{0,25}\\b${word}\\b` +
+      `|\\b(?:sirf|only)\\s+(?:ek|one|1)\\b[^.,?!]{0,15}\\b${word}\\b`,
+      "iu",
+    ).test(text);
+  };
+  const hedged = (text: string, kind: Kind): boolean => {
+    const word = kindWord[kind];
+    return new RegExp(
+      `\\b${word}\\b[^.?!]{0,40}\\b(?:hai ya nahi|hoga ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(?:team|confirm|check)\\b` +
+      `|\\bteam\\b[^.?!]{0,40}\\b${word}\\b[^.?!]{0,30}\\b(?:confirm|check)\\b` +
+      `|\\b${word}\\b[^.?!]{0,30}\\b(?:jaankari nahi|jankari nahi|pata nahi)\\b`,
+      "iu",
+    ).test(text);
+  };
+
+  // Grounding: usi kind ki non-negated fact clause. Single address
+  // fact me kind shabd hi nahi hota, isliye wo ground nahi karti.
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const factsLower = factTexts.join(" ").toLowerCase();
+  type Ground = { grounded: boolean; deniedOther: boolean; positiveOther: boolean; counts: Set<string> };
+  const ground: Record<Kind, Ground> = {
+    branch: { grounded: false, deniedOther: false, positiveOther: false, counts: new Set() },
+    outlet: { grounded: false, deniedOther: false, positiveOther: false, counts: new Set() },
+    centre: { grounded: false, deniedOther: false, positiveOther: false, counts: new Set() },
+  };
+  for (const kind of kinds) {
+    const g = ground[kind];
+    for (const clause of factClauses) {
+      if (!new RegExp(`\\b${kindWord[kind]}\\b`, "iu").test(clause)) continue;
+      const counts = countsIn(clause, kind);
+      if (negated(clause, kind)) {
+        g.deniedOther = true;
+        // "sirf ek branch hai" ek branch ko ground karti hai,
+        // dusri/count>1 ko nahi.
+        if (counts.has("1")) { g.grounded = true; g.counts.add("1"); }
+        continue;
+      }
+      g.grounded = true;
+      for (const c of counts) g.counts.add(c);
+      if (hasClaim(clause, kind) && ![...counts].every((c) => c === "1")) g.positiveOther = true;
+    }
+  }
+
+  const locationStop = new Set(["hamari", "hamare", "dusri", "dusra", "doosri", "doosra", "nearby", "another", "other", "our", "the", "new", "nayi", "second", "nearest", "sabhi", "all", "har"]);
+  const inventedLocation = (text: string): boolean => {
+    const tokens: string[] = [];
+    for (const m of text.matchAll(/\b(?:branch|outlet|centre|center)\s+([A-Z][a-z]+)\s+(?:me|par|pe|in)\b/gu)) tokens.push(m[1]);
+    for (const m of text.matchAll(/\b([A-Z][a-z]+)\s+(?:branch|outlet|centre|center)\b/gu)) tokens.push(m[1]);
+    return tokens.some((t) => !locationStop.has(t.toLowerCase()) && !factsLower.includes(t.toLowerCase()));
+  };
+
+  // hedgeContext: hedge comma ke paar ho sakta hai ("branch hai ya
+  // nahi, ye team confirm karegi"), isliye agla clause saath dekho.
+  const clauseUngrounded = (text: string, hedgeContext: string = text): boolean => {
+    for (const kind of kinds) {
+      if (!hasClaim(text, kind)) continue;
+      if (negated(text, kind) || hedged(hedgeContext, kind)) continue;
+      const g = ground[kind];
+      const counts = countsIn(text, kind);
+      // Count fact se match na kare to strip — "sirf ek" bhi, agar
+      // facts 3 branches kehte hon.
+      if (counts.size > 0 && g.counts.size > 0 && [...counts].some((c) => !g.counts.has(c))) return true;
+      // Sirf-ek/ek-branch wala bayan multiplicity claim nahi hai.
+      const otherClaim = new RegExp(`\\b${otherAlt}\\s+${kindWord[kind]}\\b|\\b(?:sabhi|saari|all|har|every)\\s+${kindWord[kind]}\\b`, "iu").test(text)
+        || pluralClaims[kind].test(text);
+      if (counts.size > 0 && [...counts].every((c) => c === "1") && !otherClaim) continue;
+      if (!g.grounded) return true;
+      if (g.deniedOther && !g.positiveOther) return true;
+      // Branch grounded ho par count facts me na ho to bada count
+      // phir bhi invented hai.
+      if (counts.size > 0 && g.counts.size === 0) return true;
+      if (inventedLocation(text)) return true;
+    }
+    return false;
+  };
+  const splitClauses = (sentence: string): string[] => sentence.replace(/[.?!]+$/u, "")
+    .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu)
+    .map((t) => t.trim()).filter(Boolean);
+  const sentenceUngrounded = (sentence: string): boolean => {
+    const clauses = splitClauses(sentence);
+    if (clauses.length > 1 && clauses.some((c, i) => clauseUngrounded(c, clauses.slice(i, i + 2).join(", ")))) return true;
+    // Claim comma ke paar phaila ho ("Branches, total 5 hain") to
+    // poora sentence dekho, lekin negated/hedged clause wala
+    // sentence usi se untouched rahega.
+    if (clauses.some((c) => kinds.some((k) => negated(c, k) || hedged(c, k)))) return false;
+    return clauseUngrounded(sentence);
+  };
+
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const good = splitClauses(sentence).filter((c) => {
+      if (c.length <= 3 || clauseUngrounded(c)) return false;
+      const safeKindClause = kinds.some((k) => negated(c, k) || hedged(c, k))
+        || /\b(?:address|pata)\b/iu.test(c);
+      if (kinds.some((k) => hasClaim(c, k)) && !safeKindClause) return false;
+      if (/\b(?:branch|outlet|centre|center)s?\b/iu.test(c) && !safeKindClause) return false;
+      // Orphan location/other fragment ("Bandra me hai", "nearby
+      // hai") invented jagah leak kar dega; price/address wala
+      // clause phir bhi bachega.
+      if (!safeKindClause && !/(?:rs\.?|₹|inr|address|pata)/iu.test(c)
+        && (/^[A-Z][a-z]+\s+(?:me|par|pe)\s+(?:hai|hain)$/u.test(c)
+          || /\b(?:dusri|dusra|doosri|doosra|another|nearby|nearest|nazdiki)\b/iu.test(c))) return false;
+      return true;
+    });
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksBranch = /\b(?:branch|outlet|centre|center|nearby|dusri|dusra|doosri|doosra)\b/iu.test(customerMessage);
+  const english = !/\b(?:hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|kahan)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For branch/outlet details, the team will check and confirm for you."
+    : "Branch/outlet ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksBranch && !/(?:team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 52: invented amenity/facility claim guard (offline 30 Dec,
+// DRAFT — workspace draft, PC par apply pending; isolated harness
+// me verify hua, repo/PC suite abhi nahi).
+//
+// Problem: facts amenities par silent hon tab bhi model "salon
+// fully AC hai, free WiFi milega, pet friendly hai, wheelchair
+// ramp hai, waiting lounge hai, kids play area hai, CCTV aur
+// security guard hai" invent kar sakta tha. Customer usi bharose
+// aata hai (pet leke, wheelchair ke saath, bacche ke saath) aur
+// wahan wo suvidha na mile to jhagda pakka.
+//
+// Rule: per-amenity grounding — AC wali fact WiFi ko ground nahi
+// karti, WiFi wali fact pet-friendly ko nahi. "Free WiFi" ko
+// free/muft wali WiFi fact chahiye; sirf "WiFi hai" wali fact par
+// "free WiFi" phir bhi strip. Service mention claim nahi hai
+// ("AC service Rs 499 hai", "CCTV installation hota hai"
+// untouched, aur aisi fact amenity ko ground bhi nahi karti).
+// Parking is guard me nahi hai (uska alag guard hai), waiting
+// time bhi claim nahi hai. Negated ("AC nahi hai", "pets allowed
+// nahi hain") aur claim-bound hedged ("AC hai ya nahi team
+// confirm karegi") reply untouched; alag booking-confirm clause
+// hedge nahi hai. Customer ne khud amenity puchhi ho aur koi
+// grounded claim na bache to honest team-check line.
+//
+// Pipeline: stripInventedChannel (round 49) ke bahar,
+// correctServicePrices ke andar wrap karo, i.e.
+// correctServicePrices(stripInventedAmenity(
+//   stripInventedChannel(...), input.customerMessage, factTexts),
+//   factTexts)
+export function stripInventedAmenity(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const amenityWord = {
+    ac: "(ac|air[- ]?condition(?:ed|ing|er)?)",
+    wifi: "(wi[- ]?fi)",
+    pet: "(pet[- ]?friendly|pets? allowed|pet le(?:ke|kar)? aa|dog[- ]?friendly|dogs? allowed)",
+    wheelchair: "(wheelchair(?:[- ]?(?:accessible|friendly))?|ramp)",
+    lounge: "(waiting (?:lounge|area|room)|lounge)",
+    kidsPlay: "(kids? play area|children'?s play area|play area|ba(?:c|ch)cho ke khelne ki jagah)",
+    security: "(cctv(?: camera)?|security guards?|security cameras?)",
+  } as const;
+  const kinds = ["ac", "wifi", "pet", "wheelchair", "lounge", "kidsPlay", "security"] as const;
+  const claimFor = (word: string) => new RegExp(
+    "\\b" + word + "\\b[^.?!]{0,45}\\b(hai|hain|hoga|hogi|available|milega|milegi|mil jayega|mil jayegi|allowed|accessible|friendly|laga hai|laga hua|maujud|baith sakte|baith sakti|use kar sakte|chal raha|on hai|sakte hain|sakti hain|is available|are available)\\b" +
+    "|\\b(we have|there is|there are|is|are|has|have|with|fully|hamare yahan|yahan|facilities|amenities|suvidha|suvidhayein)\\b[^.?!]{0,40}\\b" + word + "\\b" +
+    "|\\b" + word + "\\b[^.?!]{0,20}\\b(room|wala|wali|environment)\\b",
+    "iu",
+  );
+  const claims = {
+    ac: claimFor(amenityWord.ac),
+    wifi: claimFor(amenityWord.wifi),
+    pet: claimFor(amenityWord.pet),
+    wheelchair: claimFor(amenityWord.wheelchair),
+    lounge: claimFor(amenityWord.lounge),
+    kidsPlay: claimFor(amenityWord.kidsPlay),
+    security: claimFor(amenityWord.security),
+  };
+  if (!kinds.some((k) => claims[k].test(replyText))) return replyText;
+  // Service mention ("AC service", "CCTV installation") amenity
+  // claim nahi hai — jab tak seedha "AC hai/wala/room" na bola ho.
+  const serviceOnly = (sentence: string, word: string): boolean =>
+    new RegExp("\\b" + word + "\\b[^.?!,]{0,20}\\b(service|repair|installation|setup|maintenance|gas refill|technician)\\b", "iu").test(sentence)
+    && !new RegExp("\\b" + word + "\\b\\s+(hai|wala|wali|room)\\b", "iu").test(sentence);
+  const negated = (sentence: string, word: string): boolean =>
+    new RegExp(
+      "\\b" + word + "\\b[^.?!,]{0,25}\\b(nahi|nahin|not available|not allowed)\\b" +
+      "|\\b(no|not)\\s+(have\\s+|has\\s+)?" + word + "\\b" +
+      "|\\b" + word + "\\b[^.?!,]{0,20}\\bnot\\b",
+      "iu",
+    ).test(sentence);
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded: Record<(typeof kinds)[number], boolean> = {
+    ac: false, wifi: false, pet: false, wheelchair: false, lounge: false, kidsPlay: false, security: false,
+  };
+  let factWifiFree = false;
+  for (const kind of kinds) {
+    const word = amenityWord[kind];
+    for (const clause of factClauses) {
+      if (!new RegExp("\\b" + word + "\\b", "iu").test(clause)) continue;
+      if (negated(clause, word)) continue;
+      if (serviceOnly(clause, word)) continue;
+      grounded[kind] = true;
+      if (kind === "wifi" && /\b(free|muft)\b/iu.test(clause)) factWifiFree = true;
+    }
+  }
+  const sentenceUngrounded = (sentence: string): boolean => {
+    for (const kind of kinds) {
+      const word = amenityWord[kind];
+      if (!claims[kind].test(sentence)) continue;
+      if (serviceOnly(sentence, word)) continue;
+      if (negated(sentence, word)) continue;
+      const hedged = new RegExp(
+        "\\b" + word + "\\b[^.?!]{0,40}\\b(hai ya nahi|hoga ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check)\\b" +
+        "|\\bteam\\b[^.?!]{0,40}\\b" + word + "\\b[^.?!]{0,30}\\b(confirm|check|batayegi|bata degi)\\b" +
+        "|\\b" + word + "\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi|not sure)\\b" +
+        "|\\b(not sure|don't know|do not know)\\b[^.?!]{0,40}\\b" + word + "\\b",
+        "iu",
+      );
+      if (hedged.test(sentence)) continue;
+      if (!grounded[kind]) return true;
+      // "Free WiFi" ko free wali fact chahiye, sirf WiFi wali nahi.
+      if (kind === "wifi" && !factWifiFree
+        && /\b(free|muft)\b[^.?!,]{0,15}\bwi[- ]?fi\b|\bwi[- ]?fi\b[^.?!,]{0,15}\b(free|muft)\b/iu.test(sentence)) return true;
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => {
+      if (sentenceUngrounded(c) || c.length <= 3) return false;
+      // Ungrounded amenity wala clause (ya list ka chhota tukda
+      // jaise sirf "WiFi") salvage mat karo; grounded amenity
+      // wala clause bacha sakta hai.
+      for (const kind of kinds) {
+        if (grounded[kind]) continue;
+        if (!new RegExp("\\b" + amenityWord[kind] + "\\b", "iu").test(c)) continue;
+        if (claims[kind].test(c) || c.split(/\s+/u).length <= 3) return false;
+      }
+      return true;
+    });
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksAmenity = /\b(ac|air[- ]?condition\w*|wi[- ]?fi|pet|dog|wheelchair|ramp|lounge|play area|cctv|security guard)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For amenities, the team will check and confirm for you."
+    : "Amenities ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksAmenity && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+/**
+ * Invented membership/loyalty/package strip (offline 30 Dec
+ * round 53, DRAFT — workspace draft, PC par apply pending;
+ * isolated harness me verify hua, repo/PC suite abhi nahi).
+ * Base: ai-orchestrator.merged50.ts, stripInventedChannel
+ * (round 49) pattern.
+ *
+ * Problem: facts membership par silent hon tab bhi model pakka
+ * bol sakta tha "membership plan hai / monthly membership
+ * Rs 999 hai / loyalty points milenge / members ko discount
+ * milega / annual package le lo, unlimited haircut milega".
+ * Customer usi bharose aata hai, phir counter par membership
+ * hi na ho to jhagda pakka.
+ *
+ * Rule: per-kind grounding — membership claim ko membership/
+ * member wali fact clause, loyalty claim ko loyalty/reward
+ * points wali, package/plan claim ko package/plan wali fact
+ * clause chahiye; ek kind dusri ko ground nahi karti.
+ * Package sirf membership context me claim hai: monthly/
+ * annual/yearly/quarterly package ya plan, subscription, ya
+ * "package lene par discount/unlimited" — service combo
+ * package ("haircut+shave combo package Rs 399") is guard ka
+ * claim nahi, untouched. Grounding me bhi waisa hi: sirf
+ * service package price wali fact ("bridal package Rs 4999")
+ * annual package claim ko ground nahi karti; fact clause me
+ * membership/member/plan/subscription ya monthly/annual jaisa
+ * qualifier hona chahiye. "Team member call karega" wala
+ * member claim nahi hai.
+ *
+ * Number/benefit bhi grounded chahiye: membership/package
+ * price, member discount percent aur loyalty points ki
+ * sankhya usi kind ki fact clauses me honi chahiye; facts me
+ * sirf "membership hai" ho to "members ko 20% discount /
+ * unlimited haircut" phir bhi strip.
+ *
+ * Discount guard (round 42) se takraav: member discount yahi
+ * guard pakadta hai. Facts me aam discount ho ("10% discount
+ * available hai") lekin membership na ho, to discount guard
+ * reply chhod deta hai, lekin "members ko 10% discount
+ * milega" yahan strip hoga — aam discount fact membership ko
+ * ground nahi karti.
+ *
+ * Negated ("membership nahi hai", "loyalty points nahi
+ * milte") aur claim-bound hedged ("membership hai ya nahi
+ * team confirm karegi", "loyalty points ki jaankari ke liye
+ * team check karegi") untouched. Clause salvage: price/baaki
+ * answer bachta hai. Customer ne membership/loyalty/package
+ * puchha ho aur grounded claim na bache to honest team-check
+ * line (Hinglish/English).
+ *
+ * Pipeline: stripInventedChannel (round 49) ke bahar,
+ * correctServicePrices ke andar wrap karo, i.e.
+ * correctServicePrices(stripInventedMembership(
+ *   stripInventedChannel(...), input.customerMessage, factTexts),
+ *   factTexts)
+ */
+export function stripInventedMembership(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const kinds = ["membership", "loyalty", "package"] as const;
+  type Kind = (typeof kinds)[number];
+  const coreWord: Record<Kind, string> = {
+    membership: "(membership|members?)",
+    loyalty: "(loyalty|reward points?|points?)",
+    package: "(package|plan|subscription)",
+  };
+  const claims: Record<Kind, RegExp> = {
+    membership: new RegExp(
+      "\\bmembership\\b[^.?!]{0,45}\\b(hai|available|milega|milegi|le sakte|le sakta|le sakti|le lo|join|monthly|annual|yearly|quarterly|plan|package|discount|free|unlimited)\\b" +
+      "|\\b(monthly|annual|yearly|quarterly)\\s+membership\\b" +
+      "|\\bmembership\\s+(plan|package)\\b" +
+      "|\\bmembers?\\b[^.?!]{0,30}\\b(discount|off|chhoot|price|rate|benefits?|free)\\b" +
+      "|\\b(discount|off|chhoot)\\b[^.?!]{0,25}\\bmembers?\\b" +
+      "|\\bmembership\\b[^.?!]{0,20}(?:rs\\.?|₹)\\s*[\\d,]+",
+      "iu",
+    ),
+    loyalty: new RegExp(
+      "\\b(loyalty|reward)\\s+(points?|program|programme)\\b[^.?!]{0,40}\\b(hai|available|milega|milenge|milte|milta|earn|redeem|collect)\\b" +
+      "|\\bloyalty\\s+(program|programme)\\s+(hai|available)\\b" +
+      "|\\bpoints?\\b[^.?!]{0,30}\\b(milenge|milte hain|milta hai|earn|redeem|collect)\\b" +
+      "|\\b(earn|redeem|collect)\\b[^.?!]{0,25}\\bpoints?\\b",
+      "iu",
+    ),
+    package: new RegExp(
+      "\\b(monthly|annual|yearly|quarterly|mahine wala|saal wala)\\s+(package|plan|subscription)\\b" +
+      "|\\bsubscription\\b[^.?!]{0,40}\\b(hai|available|le sakte|le sakta|le sakti|monthly|annual|yearly)\\b" +
+      "|\\bsubscription\\b[^.?!]{0,20}(?:rs\\.?|₹)\\s*[\\d,]+" +
+      "|\\b(package|plan)\\b[^.?!]{0,40}\\b(le sakte|le sakta|le sakti|le lo|lene par|discount milega|unlimited)\\b" +
+      "|\\b(package|plan)\\s+mein?\\b[^.?!]{0,30}\\b(discount|free|unlimited)\\b",
+      "iu",
+    ),
+  };
+  if (!kinds.some((k) => claims[k].test(replyText))) return replyText;
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const factNegated = (kind: Kind, clause: string): boolean => new RegExp(
+    "\\b" + coreWord[kind] + "\\b[^.?!]{0,30}\\b(nahi|nahin|not available|band hai)\\b" +
+    "|\\b(no|not|nahi|koi)\\b[^.?!]{0,20}\\b" + coreWord[kind] + "\\b",
+    "iu",
+  ).test(clause);
+  const groundsKind = (kind: Kind, clause: string): boolean => {
+    if (factNegated(kind, clause)) return false;
+    if (kind === "membership") {
+      // "team member" grounding nahi; membership, members (plural)
+      // ya member discount/price/rate chahiye.
+      return /\bmembership\b|\bmembers\b|\bmember\s+(discount|price|rate|benefits?)\b/iu.test(clause);
+    }
+    if (kind === "loyalty") {
+      return /\bloyalty\b|\breward\s+points?\b|\bpoints?\b[^.?!]{0,25}\b(milte|milta|milenge|earn|redeem|collect)\b/iu.test(clause);
+    }
+    // package: service combo/package price fact ground nahi karti;
+    // membership/member/plan/subscription ya duration qualifier chahiye.
+    if (!/\b(package|plan|subscription)\b/iu.test(clause)) return false;
+    return /\b(membership|members?|plan|subscription|monthly|annual|yearly|quarterly)\b/iu.test(clause);
+  };
+  const kindClauses: Record<Kind, string[]> = { membership: [], loyalty: [], package: [] };
+  for (const kind of kinds) {
+    kindClauses[kind] = factClauses.filter((c) => groundsKind(kind, c));
+  }
+  const grounded: Record<Kind, boolean> = {
+    membership: kindClauses.membership.length > 0,
+    loyalty: kindClauses.loyalty.length > 0,
+    package: kindClauses.package.length > 0,
+  };
+  const numbersIn = (text: string): Set<string> =>
+    new Set([...text.matchAll(/[\d,]+/gu)].map((m) => m[0].replace(/,/gu, "")));
+  const sentenceUngrounded = (sentence: string): boolean => {
+    // Sawaal-echo ("membership hai kya?") claim nahi hai.
+    const questionEcho = /\?\s*$/u.test(sentence.trim())
+      && !/(?:rs\.?|₹)\s*[\d,]+|\d+\s*(?:%|percent)|\bmilega\b|\bmilenge\b/iu.test(sentence);
+    if (questionEcho) return false;
+    for (const kind of kinds) {
+      const word = coreWord[kind];
+      if (!claims[kind].test(sentence)) continue;
+      if (new RegExp("\\b" + word + "\\b[^.?!]{0,30}\\b(nahi hai|nahin hai|nahi milte|nahi milta|nahi milega|not available|available nahi|band hai)\\b|\\bkoi\\b[^.?!]{0,20}\\b" + word + "\\b[^.?!]{0,20}\\b(nahi|nahin)\\b", "iu").test(sentence)) continue;
+      const hedged = new RegExp(
+        "\\b" + word + "\\b[^.?!]{0,40}\\b(hai ya nahi|hoga ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check)\\b" +
+        "|\\bteam\\b[^.?!]{0,40}\\b" + word + "\\b[^.?!]{0,30}\\b(confirm|check)\\b" +
+        "|\\b" + word + "\\b[^.?!]{0,50}\\b(jaankari|jankari|details?)\\b[^.?!]{0,50}\\b(team|confirm|check)\\b" +
+        "|\\b" + word + "\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi)\\b",
+        "iu",
+      );
+      if (hedged.test(sentence)) continue;
+      if (!grounded[kind]) return true;
+      const factText = kindClauses[kind].join(" ");
+      const factNumbers = numbersIn(factText);
+      // Price: claim ka Rs amount usi kind ki fact me hona chahiye.
+      const amounts = [...sentence.matchAll(/\b(?:rs\.?|₹|inr)\s*([\d,]+)/giu)]
+        .map((m) => m[1].replace(/,/gu, ""));
+      if (amounts.some((a) => !factNumbers.has(a))) return true;
+      if (kind !== "loyalty") {
+        // Member/package discount: percent aur discount shabd dono
+        // usi kind ki fact me chahiye.
+        const percents = [...sentence.matchAll(/\b(\d+(?:\.\d+)?)\s*(?:%|percent)\b/giu)].map((m) => m[1]);
+        const factPercents = new Set(
+          [...factText.matchAll(/\b(\d+(?:\.\d+)?)\s*(?:%|percent)\b/giu)].map((m) => m[1]),
+        );
+        if (percents.some((p) => !factPercents.has(p))) return true;
+        if (/\b(discount|off|chhoot)\b/iu.test(sentence)
+          && !/\b(discount|off|chhoot)\b/iu.test(factText)) return true;
+        if (/\b(unlimited|free|muft)\b/iu.test(sentence)
+          && !/\b(unlimited|free|muft)\b/iu.test(factText)) return true;
+      } else {
+        // Loyalty points ki sankhya loyalty fact me honi chahiye.
+        const pointCounts = [...sentence.matchAll(/\b([\d,]+)\s*(?:loyalty\s+|reward\s+)?points?\b/giu)]
+          .map((m) => m[1].replace(/,/gu, ""));
+        if (pointCounts.some((c) => !factNumbers.has(c))) return true;
+      }
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => !sentenceUngrounded(c) && c.length > 3
+      && !/\b(membership|loyalty|subscription|unlimited|discount|chhoot)\b/iu.test(c)
+      && !/\bmembers?\s+(discount|price|rate|ko)\b/iu.test(c)
+      && !/\b(reward\s+)?points?\s+(milenge|milte|milta)\b/iu.test(c)
+      && !/\b(monthly|annual|yearly|quarterly)\s+(package|plan)\b/iu.test(c)
+      && !/\b(package|plan)\s+(lene par|le sakte|le lo)\b/iu.test(c)
+      && !/^(le|join|kar)\s+(sakte|sakta|sakti|lo)\b/iu.test(c));
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksMembership = /\b(membership|members?|loyalty|reward points?|subscription|annual package|monthly (package|plan|membership)|package|plan)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|milenge|chahiye|aapko|hoga|sakta|sakti|sakte)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For membership, loyalty points or package/plan details, the team will check and confirm for you."
+    : "Membership, loyalty points ya package/plan ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksMembership && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 54: invented insurance/cashless/reimbursement claim guard
+// (offline 30 Dec, DRAFT — workspace draft, PC par apply pending;
+// isolated harness me verify hua, repo/PC suite abhi nahi).
+//
+// Problem: facts insurance par silent hon tab bhi model "insurance
+// claim ho jayega, cashless mediclaim accepted hai, hum TPA panel
+// par hain, reimbursement mil jayega" invent kar sakta tha.
+// Customer usi bharose treatment le leta hai aur baad me claim
+// reject / jeb se paisa — sabse bada jhagda yahi hota hai.
+//
+// Rule: per-kind grounding — insurance wali fact cashless ko
+// ground nahi karti, cashless wali fact reimbursement ko nahi,
+// reimbursement wali fact cashless ko nahi. TPA panel cashless
+// kind me aata hai. Sirf mention claim nahi hai ("insurance card
+// leke aaiye" untouched, aur aisi fact claim ko ground bhi nahi
+// karti — fact me bhi claim-jaisi baat chahiye). Negated
+// ("insurance accept nahi hota", "cashless nahi hai") aur
+// claim-bound hedged ("insurance hai ya nahi team confirm
+// karegi") reply untouched; alag booking-confirm clause hedge
+// nahi hai. Customer ne khud insurance puchha ho aur koi grounded
+// claim na bache to honest team-check line.
+//
+// Pipeline: stripInventedMembership (round 53) ke bahar,
+// correctServicePrices ke andar wrap karo, i.e.
+// correctServicePrices(stripInventedInsurance(
+//   stripInventedMembership(...), input.customerMessage, factTexts),
+//   factTexts)
+export function stripInventedInsurance(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const kindWord = {
+    insurance: "(insurance|mediclaim)",
+    cashless: "(cashless|tpa(?: panel)?|network hospital)",
+    reimbursement: "(reimbursement|reimburse)",
+  } as const;
+  const kinds = ["insurance", "cashless", "reimbursement"] as const;
+  const claimFor = (word: string) => new RegExp(
+    "\\b" + word + "\\b[^.?!]{0,45}\\b(hai|hain|hoga|hogi|ho jayega|ho jayegi|milega|milegi|mil jayega|mil jayegi|accepted|accept|chalega|chalegi|cover|covered|available|panel par|par hain|par hai|me hain|me hai|sakte hain|sakti hain|is available|are available|is accepted|we accept)\\b" +
+    "|\\b(we have|there is|there are|is|are|has|have|with|hamare yahan|yahan|hum|we|accept karte|accept|lete hain|dete hain)\\b[^.?!]{0,40}\\b" + word + "\\b" +
+    "|\\b" + word + "\\b[^.?!]{0,20}\\b(facility|claim|treatment|panel)\\b[^.?!]{0,30}\\b(hai|hain|milega|milegi|ho jayega|available|accepted)\\b",
+    "iu",
+  );
+  const claims = {
+    insurance: claimFor(kindWord.insurance),
+    cashless: claimFor(kindWord.cashless),
+    reimbursement: claimFor(kindWord.reimbursement),
+  };
+  if (!kinds.some((k) => claims[k].test(replyText))) return replyText;
+  const negated = (sentence: string, word: string): boolean =>
+    new RegExp(
+      "\\b" + word + "\\b[^.?!,]{0,30}\\b(nahi|nahin)\\s+(hai|hain|hota|hoti|milega|milegi|chalega|chalegi|hoga|hogi|karte|karti|dete|milta|milti)\\b" +
+      "|\\b" + word + "\\b[^.?!,]{0,25}\\bnot\\s+(available|accepted|covered)\\b" +
+      "|\\b(no|not|never|nahi|nahin)\\b[^.?!,]{0,20}\\b" + word + "\\b",
+      "iu",
+    ).test(sentence);
+  const hedged = (sentence: string, word: string): boolean =>
+    new RegExp(
+      "\\b" + word + "\\b[^.?!]{0,40}\\b(hai ya nahi|hoga ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check)\\b" +
+      "|\\bteam\\b[^.?!]{0,40}\\b" + word + "\\b[^.?!]{0,30}\\b(confirm|check|batayegi|bata degi)\\b" +
+      "|\\b" + word + "\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi|not sure)\\b" +
+      "|\\b(not sure|don't know|do not know)\\b[^.?!]{0,40}\\b" + word + "\\b",
+      "iu",
+    ).test(sentence);
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded: Record<(typeof kinds)[number], boolean> = {
+    insurance: false, cashless: false, reimbursement: false,
+  };
+  for (const kind of kinds) {
+    const word = kindWord[kind];
+    for (const clause of factClauses) {
+      if (!new RegExp("\\b" + word + "\\b", "iu").test(clause)) continue;
+      if (negated(clause, word)) continue;
+      if (hedged(clause, word)) continue;
+      // Sirf mention ("insurance card leke aayein") ground nahi
+      // karta — fact me claim-jaisi baat ya panel/network/accepted
+      // jaisa sanket chahiye.
+      if (!claims[kind].test(clause)
+        && !/\b(panel|network|accepted|cover|covered|claim)\b/iu.test(clause)) continue;
+      grounded[kind] = true;
+    }
+  }
+  const sentenceUngrounded = (sentence: string): boolean => {
+    for (const kind of kinds) {
+      const word = kindWord[kind];
+      if (!claims[kind].test(sentence)) continue;
+      if (negated(sentence, word)) continue;
+      if (hedged(sentence, word)) continue;
+      if (!grounded[kind]) return true;
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => {
+      if (sentenceUngrounded(c) || c.length <= 3) return false;
+      // Ungrounded insurance/cashless/reimbursement wala clause
+      // (ya list ka chhota tukda) salvage mat karo; grounded
+      // kind wala clause bacha sakta hai.
+      for (const kind of kinds) {
+        if (grounded[kind]) continue;
+        if (!new RegExp("\\b" + kindWord[kind] + "\\b", "iu").test(c)) continue;
+        if (claims[kind].test(c) || c.split(/\s+/u).length <= 3) return false;
+      }
+      return true;
+    });
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksInsurance = /\b(insurance|mediclaim|cashless|tpa|reimbursement|reimburse|claim)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For that, the team will check and confirm for you."
+    : "Insurance ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksInsurance && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 55: invented pickup/drop + valet claim guard (offline
+// 30 Dec, DRAFT — workspace draft, PC par apply pending;
+// isolated harness me verify hua, repo/PC suite abhi nahi).
+//
+// Problem: facts pickup/drop ya valet par silent hon tab bhi
+// model "pickup aur drop service hai, ghar se pick kar lenge,
+// cab bhej denge, ghar drop kar denge, valet parking hai"
+// invent kar sakta tha. Customer usi bharose ghar baitha
+// rehta hai ya gaadi leke aa jata hai, aur wahan na pickup
+// mile na valet — jhagda pakka.
+//
+// Rule: per-kind grounding — pickup/drop claim ko pickup/
+// drop/cab-bhej wali fact clause chahiye, valet claim ko
+// valet wali; ek kind dusri ko ground nahi karti. Home
+// service wali fact ("staff ghar aa jayega") pickup ko
+// ground nahi karti, aur aam parking wali fact ("parking
+// available hai") valet ko nahi. "Free pickup/valet" ko
+// free/muft wali usi kind ki fact chahiye; sirf "pickup
+// hai" wali fact par "free pickup" phir bhi strip. Customer
+// ka khud cab/metro se aana, price drop, order pick up karna
+// aur home service/parking ke apne claim is guard ke claim
+// nahi hain, untouched. Negated ("pickup nahi hai", "cab
+// nahi bhej sakte", "valet nahi hai") aur claim-bound hedged
+// ("pickup hai ya nahi team confirm karegi") reply
+// untouched; alag booking-confirm clause hedge nahi hai,
+// aur alag clause ka "charge nahi lagega" negation nahi
+// hai. Customer ne khud pickup/valet puchha ho aur koi
+// grounded claim na bache to honest team-check line.
+//
+// Pipeline: stripInventedAmenity (round 52) ke bahar,
+// correctServicePrices ke andar wrap karo, i.e.
+// correctServicePrices(stripInventedPickupDrop(
+//   stripInventedAmenity(...), input.customerMessage,
+//   factTexts), factTexts)
+export function stripInventedPickupDrop(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const kinds = ["pickupDrop", "valet"] as const;
+  type Kind = (typeof kinds)[number];
+  const claims: Record<Kind, RegExp> = {
+    pickupDrop: new RegExp(
+      "\\b(pickup aur drop|pickup and drop|pick and drop|pickup/drop|pickup service|drop service|pickup facility|drop facility|pick-and-drop|drop-off|pickup|pick-up|pick up)\\b[^.?!]{0,45}\\b(hai|hain|available|milega|milegi|mil jayega|mil jayegi|hoga|hogi|included|is available|are available)\\b" +
+      "|\\b(we have|we offer|we provide|there is|hamare yahan|yahan|facilities|amenities|suvidha)\\b[^.?!]{0,40}\\b(pickup|pick-up|pick up|drop-off|drop service|pickup service)\\b" +
+      "|\\b(pickup|pick up|pick)\\b[^.?!,]{0,15}\\b(kar lenge|karenge|kar liya jayega|karke le aayenge|karke le jayenge|le lenge)\\b" +
+      "|\\bdrop\\b[^.?!,]{0,15}\\b(kar denge|karenge|de denge|kar diya jayega)\\b" +
+      "|\\b(hum|aapko|ghar se)\\b[^.?!,]{0,25}\\b(pick|drop)\\b[^.?!,]{0,15}\\b(kar sakte hain|kar sakte|kar sakta hai|kar sakti hai)\\b" +
+      "|\\bchhod\\b[^.?!,]{0,10}\\b(denge|aayenge|diya jayega)\\b" +
+      "|\\blene (aa jayenge|aayenge|aa jayega|aa jayegi|aa jayengi)\\b" +
+      "|\\b(cab|taxi|gaadi|car|driver)\\b[^.?!,]{0,20}\\b(bhej denge|bhejenge|bhejegi|bhejega|bhej di jayegi|bhej diya jayega|bhej dete hain|bhej sakte hain|bhej sakte)\\b" +
+      "|\\bpick you up\\b|\\bdrop you (off|home)\\b|\\bsend (a )?(cab|car|taxi)\\b" +
+      "|\\b(cab|car|taxi) will (come|be sent|pick you)\\b",
+      "iu",
+    ),
+    valet: new RegExp(
+      "\\bvalet(?: parking| service)?\\b[^.?!]{0,45}\\b(hai|hain|available|milega|milegi|mil jayega|mil jayegi|hoga|hogi|included|is available|are available)\\b" +
+      "|\\b(we have|we offer|we provide|there is|with|hamare yahan|yahan|facilities|amenities|suvidha)\\b[^.?!]{0,40}\\bvalet\\b",
+      "iu",
+    ),
+  };
+  if (!kinds.some((k) => claims[k].test(replyText))) return replyText;
+  // Negation clause-bound hai: alag clause ka "charge nahi
+  // lagega" pickup claim ko negated nahi banata.
+  const negWord: Record<Kind, string> = {
+    pickupDrop: "(pickup|pick-up|pick up|drop service|drop-off|cab|taxi)",
+    valet: "(valet)",
+  };
+  const negated = (sentence: string, kind: Kind): boolean => {
+    const word = negWord[kind];
+    const clauses = sentence.split(/[,;]|\blekin\b|\bmagar\b|\bbut\b|\baur\b/iu);
+    return clauses.some((clause) =>
+      new RegExp(
+        "\\b" + word + "\\b[^.?!,]{0,30}\\b(nahi|nahin|not available|not possible|not offered)\\b" +
+        "|\\b(no|not|don't|do not|doesn't|does not|never)\\b[^.?!,]{0,20}\\b" + word + "\\b" +
+        "|\\b" + word + "\\b[^.?!,]{0,20}\\bnot\\b" +
+        (kind === "pickupDrop"
+          ? "|\\b(pick|drop|cab|taxi)\\b[^.?!,]{0,10}\\b(nahi|nahin)\\b[^.?!,]{0,15}\\b(kar|bhej)\\b"
+          : ""),
+        "iu",
+      ).test(clause),
+    );
+  };
+  const hedged = (sentence: string, kind: Kind): boolean => {
+    const word = negWord[kind];
+    return new RegExp(
+      "\\b" + word + "\\b[^.?!,]{0,30}\\bya nahi\\b[^.?!]{0,40}\\b(team|confirm|check|poochh|puchh|bata)\\b" +
+      "|\\b" + word + "\\b[^.?!]{0,40}\\b(ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check|poochh|puchh|bata)\\b" +
+      "|\\bteam\\b[^.?!]{0,40}\\b" + word + "\\b[^.?!]{0,30}\\b(confirm|check|batayegi|bata degi|poochh|puchh)\\b" +
+      "|\\b" + word + "\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi|not sure)\\b" +
+      "|\\b(not sure|don't know|do not know)\\b[^.?!]{0,40}\\b" + word + "\\b",
+      "iu",
+    ).test(sentence);
+  };
+  // Fact grounding: home service wali clause me pickup shabd
+  // hi nahi hota, parking wali me valet nahi — isiliye wo
+  // ground nahi karti. Order pick up wali fact bhi nahi.
+  const factWord: Record<Kind, RegExp> = {
+    pickupDrop: /\b(pickup|pick-up|pick up|pick-and-drop|drop-off|drop service|pick kar|drop kar|cab bhej|taxi bhej|gaadi bhej|car bhej|lene aa|lene aate|ghar se pick|chhod denge|chhod dete|pick you|drop you|send a cab|send a car)\b/iu,
+    valet: /\bvalet\b/iu,
+  };
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded: Record<Kind, boolean> = { pickupDrop: false, valet: false };
+  const factFree: Record<Kind, boolean> = { pickupDrop: false, valet: false };
+  for (const kind of kinds) {
+    for (const clause of factClauses) {
+      if (!factWord[kind].test(clause)) continue;
+      if (kind === "pickupDrop"
+        && /\b(order|product|parcel|item|samaan)\b[^.?!]{0,30}\bpick/iu.test(clause)) continue;
+      if (negated(clause, kind)) continue;
+      grounded[kind] = true;
+      if (/\b(free|muft|complimentary)\b/iu.test(clause)) factFree[kind] = true;
+    }
+  }
+  const freeWord: Record<Kind, string> = {
+    pickupDrop: "(pickup|pick-up|pick up|drop-off|drop service|cab|taxi)",
+    valet: "(valet)",
+  };
+  const ungroundedKinds = (sentence: string): Kind[] => {
+    const bad: Kind[] = [];
+    for (const kind of kinds) {
+      if (!claims[kind].test(sentence)) continue;
+      // Customer ka khud order pick up karna pickup service
+      // claim nahi hai; wo clause hata ke bhi claim bache tabhi
+      // aage badho.
+      if (kind === "pickupDrop") {
+        const rest = sentence.split(/[,;]|\baur\b/iu)
+          .filter((c) => !/\bpick up kar sakte\b|\b(order|product|parcel|item|samaan)\b[^.?!]{0,40}\bpick up\b/iu.test(c))
+          .join(", ");
+        if (!claims[kind].test(rest)) continue;
+      }
+      if (negated(sentence, kind)) continue;
+      if (hedged(sentence, kind)) continue;
+      if (!grounded[kind]) { bad.push(kind); continue; }
+      // "Free pickup/valet" ko free wali fact chahiye, sirf
+      // pickup/valet wali nahi.
+      if (!factFree[kind]) {
+        const word = freeWord[kind];
+        const freeClaim = new RegExp(
+          "\\b(free|muft|complimentary)\\b[^.?!,]{0,18}\\b" + word + "\\b" +
+          "|\\b" + word + "\\b[^.?!,]{0,18}\\b(free|muft|complimentary)\\b",
+          "iu",
+        );
+        if (freeClaim.test(sentence)) bad.push(kind);
+      }
+    }
+    return bad;
+  };
+  const sentenceUngrounded = (sentence: string): boolean => ungroundedKinds(sentence).length > 0;
+  const clauseWord: Record<Kind, RegExp> = {
+    pickupDrop: /\b(pickup|pick-up|pick up|pick|drop|cab|taxi|chhod|lene)\b/iu,
+    valet: /\bvalet\b/iu,
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  const strippedKinds = new Set<Kind>();
+  let stripped = false;
+  for (const sentence of sentences) {
+    const bad = ungroundedKinds(sentence);
+    if (bad.length === 0) { kept.push(sentence); continue; }
+    stripped = true;
+    bad.forEach((k) => strippedKinds.add(k));
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => {
+      if (sentenceUngrounded(c) || c.length <= 3) return false;
+      // Ungrounded kind wala clause (ya list ka chhota tukda
+      // jaise sirf "valet parking") salvage mat karo; grounded
+      // kind wala clause bacha sakta hai.
+      for (const kind of kinds) {
+        if (grounded[kind] && !bad.includes(kind)) continue;
+        if (!clauseWord[kind].test(c)) continue;
+        if (claims[kind].test(c) || c.split(/\s+/u).length <= 3) return false;
+      }
+      return true;
+    });
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksPickupDrop = /\b(pickup|pick-up|pick up|drop service|drop-off|drop kar|cab|taxi|lene aa|ghar se pick|chhod (doge|denge))\b/iu.test(customerMessage);
+  const asksValet = /\bvalet\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|denge|lenge)\b/iu.test(`${replyText} ${customerMessage}`);
+  const onlyValet = strippedKinds.has("valet") && !strippedKinds.has("pickupDrop");
+  const onlyPickup = strippedKinds.has("pickupDrop") && !strippedKinds.has("valet");
+  const honest = english
+    ? onlyValet
+      ? "For valet parking, the team will check and confirm for you."
+      : onlyPickup
+        ? "For pickup and drop, the team will check and confirm for you."
+        : "For pickup, drop and valet parking, the team will check and confirm for you."
+    : onlyValet
+      ? "Valet parking ki jaankari ke liye team check karke confirm karegi."
+      : onlyPickup
+        ? "Pickup/drop ki jaankari ke liye team check karke confirm karegi."
+        : "Pickup/drop aur valet parking ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if ((asksPickupDrop || asksValet) && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 56: invented staff claim guard (offline 30 Dec,
+// DRAFT — workspace draft, PC par apply pending; isolated harness
+// me verify hua, repo/PC suite abhi nahi).
+//
+// Problem: facts staff par silent hon tab bhi model "female
+// staff/barber available hai, lady doctor hai, English speaking
+// staff hai, Marathi/Gujarati bolne wala staff hai" invent kar
+// sakta tha. Customer usi bharose aata hai (mahila staff ki
+// privacy, apni bhasha me baat) aur wahan wo staff na mile to
+// bharosa tootta hai.
+//
+// Rule: per-kind grounding — female-staff wali fact language
+// staff ko ground nahi karti, English wali fact Marathi ko nahi
+// (language ka naam fact me staff/bolne ke saath ho tabhi ground
+// hota hai; "English menu hai" ground nahi karta). "Ladies
+// haircut Rs 399" female staff ko ground nahi karta, aur staff
+// preference fact ("pasandeeda barber chun sakte hain") female ya
+// language staff dono ko ground nahi karti — wo reply me aaye to
+// is guard ke liye claim bhi nahi hai. Negated ("female staff
+// nahi hai") aur claim-bound hedged ("lady doctor hai ya nahi
+// team confirm karegi") reply untouched; alag booking-confirm
+// clause hedge nahi hai. Customer ne khud staff puchha ho aur
+// claim strip ho to honest team-check line.
+//
+// Pipeline: stripInventedAmenity (round 52) ke bahar,
+// correctServicePrices ke andar wrap karo, i.e.
+// correctServicePrices(stripInventedStaffClaim(
+//   stripInventedAmenity(...), input.customerMessage, factTexts),
+//   factTexts)
+export function stripInventedStaffClaim(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const role = "(staff|barber|doctor|therapist|trainer|stylist|hairdresser|beautician|makeup artist|employee|team member|member|professional|expert|technician|nurse|teacher|instructor|consultant|receptionist|dentist|specialist|coach|karmachari|karmchari|helper|physician|surgeon|physiotherapist)";
+  const femaleDesc = "(female|lady|ladies|mahila|women|woman)";
+  const languageWord: Record<string, string> = {
+    english: "(english)",
+    hindi: "(hindi)",
+    marathi: "(marathi)",
+    gujarati: "(gujarati|gujrati)",
+    punjabi: "(punjabi)",
+    bengali: "(bengali|bangla)",
+    tamil: "(tamil)",
+    telugu: "(telugu)",
+    kannada: "(kannada)",
+    malayalam: "(malayalam)",
+    urdu: "(urdu)",
+    odia: "(odia|oriya)",
+    assamese: "(assamese)",
+    bhojpuri: "(bhojpuri)",
+    rajasthani: "(rajasthani)",
+    haryanvi: "(haryanvi)",
+    konkani: "(konkani)",
+    nepali: "(nepali)",
+  };
+  const kinds = ["female", ...Object.keys(languageWord)];
+  const descFor = (kind: string): string => (kind === "female" ? femaleDesc : languageWord[kind]);
+  const verb = "(hai|hain|hoga|hogi|available|milega|milegi|mil jayega|mil jayegi|uplabdh|karwa sakte|karwa sakti|se mil sakte|se mil sakti|is available|are available)";
+  const claimFor = (kind: string): RegExp => {
+    const desc = descFor(kind);
+    if (kind === "female") {
+      return new RegExp(
+        "\\b" + desc + "\\b[^.?!,]{0,20}\\b" + role + "\\b[^.?!,]{0,45}\\b" + verb + "\\b" +
+        "|\\b(we have|there is|there are|hamare yahan|yahan|hamari team me|team me|staff me)\\b[^.?!,]{0,35}\\b" + desc + "\\b[^.?!,]{0,20}\\b" + role + "\\b" +
+        "|\\b" + role + "\\b[^.?!,]{0,25}\\b" + desc + "\\b[^.?!,]{0,30}\\b" + verb + "\\b" +
+        "|\\b(female|lady|mahila)\\b[^.?!,]{0,15}\\b(available|uplabdh)\\b",
+        "iu",
+      );
+    }
+    return new RegExp(
+      "\\b" + desc + "\\b[^.?!,]{0,25}\\b(speaking|bolne wala|bolne wali|bolne wale|bolta|bolti|bolte)\\b[^.?!,]{0,30}\\b(" + role + "|" + verb + ")\\b" +
+      "|\\b(staff|team|hum|we)\\b[^.?!,]{0,35}\\b" + desc + "\\b[^.?!,]{0,30}\\b(bolta|bolti|bolte|bol sakta|bol sakti|bol sakte|speaks|speak|baat kar sakta|baat kar sakti|baat kar sakte|me baat)\\b" +
+      "|\\b" + desc + "\\b[^.?!,]{0,20}\\b(me baat|speaking)\\b[^.?!,]{0,35}\\b(hai|hain|ho jayegi|ho jayega|kar sakte|kar sakti|milega|milegi|available)\\b" +
+      "|\\b" + desc + "\\b\\s+" + role + "\\b[^.?!,]{0,35}\\b" + verb + "\\b" +
+      "|\\b(we have|there is|there are|hamare yahan|yahan)\\b[^.?!,]{0,35}\\b" + desc + "\\b[^.?!,]{0,25}\\b(speaking|bolne wala|bolne wali|bolne wale)\\b",
+      "iu",
+    );
+  };
+  const claims: Record<string, RegExp> = {};
+  for (const kind of kinds) claims[kind] = claimFor(kind);
+  const isClaim = (sentence: string, kind: string): boolean => {
+    if (!claims[kind].test(sentence)) return false;
+    // Preference puchhna claim nahi hai ("female staff chahiye?").
+    if (sentence.trim().endsWith("?")
+      && /\b(chahiye|chahengi|chahenge|prefer|pasand)\b/iu.test(sentence)) return false;
+    // "Aap English me baat kar sakte hain" customer ki baat hai,
+    // staff ka claim nahi — jab tak staff/team/hum na bola ho.
+    if (kind !== "female" && /^\s*(aap|you)\b/iu.test(sentence)
+      && !/\b(staff|team|hum|we)\b/iu.test(sentence)) return false;
+    return true;
+  };
+  if (!kinds.some((k) => isClaim(replyText, k))) return replyText;
+  const negated = (sentence: string, kind: string): boolean => {
+    const desc = descFor(kind);
+    return new RegExp(
+      "\\b" + desc + "\\b[^.?!,]{0,40}\\b(nahi|nahin|not available|not)\\b" +
+      "|\\b(no|not)\\b[^.?!,]{0,20}\\b" + desc + "\\b",
+      "iu",
+    ).test(sentence);
+  };
+  const hedged = (sentence: string, kind: string): boolean => {
+    if (!new RegExp("\\b" + descFor(kind) + "\\b", "iu").test(sentence)) return false;
+    const unsure = /\b(hai ya nahi|hoga ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi|jaankari nahi|jankari nahi|pata nahi|not sure|don't know|do not know)\b/iu.test(sentence);
+    const teamCheck = /\b(team|confirm|check|batayegi|bata degi|will confirm|will check)\b/iu.test(sentence);
+    return unsure && (teamCheck || /\b(jaankari nahi|jankari nahi|pata nahi|not sure|don't know|do not know)\b/iu.test(sentence));
+  };
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded: Record<string, boolean> = {};
+  for (const kind of kinds) {
+    grounded[kind] = false;
+    const desc = descFor(kind);
+    for (const clause of factClauses) {
+      if (!new RegExp("\\b" + desc + "\\b", "iu").test(clause)) continue;
+      if (negated(clause, kind)) continue;
+      // Female: descriptor ka staff role se link chahiye
+      // ("ladies haircut" ground nahi karta). Language: naam ke
+      // saath staff/team/bolne ka link chahiye ("English menu"
+      // ground nahi karta). Preference fact me descriptor hi
+      // nahi hota, isliye wo kabhi ground nahi karti.
+      const linked = kind === "female"
+        ? new RegExp(
+            "\\b" + desc + "\\b[^.?!,]{0,30}\\b" + role + "\\b" +
+            "|\\b" + role + "\\b[^.?!,]{0,30}\\b" + desc + "\\b" +
+            "|\\b(team|staff)\\b[^.?!,]{0,25}\\b" + desc + "\\b[^.?!,]{0,25}\\b(hai|hain)\\b",
+            "iu",
+          ).test(clause)
+        : new RegExp(
+            "\\b" + desc + "\\b[^.?!,]{0,45}\\b(" + role + "|team|speaking|bolne|bolta|bolti|bolte|speaks|speak|baat)\\b" +
+            "|\\b(" + role + "|team)\\b[^.?!,]{0,45}\\b" + desc + "\\b",
+            "iu",
+          ).test(clause);
+      if (linked) grounded[kind] = true;
+    }
+  }
+  const sentenceUngrounded = (sentence: string): boolean => {
+    for (const kind of kinds) {
+      if (!isClaim(sentence, kind)) continue;
+      if (negated(sentence, kind)) continue;
+      if (hedged(sentence, kind)) continue;
+      if (!grounded[kind]) return true;
+    }
+    return false;
+  };
+  // Salvage ke liye: ungrounded descriptor+role wala clause (ya
+  // list ka tukda jaise sirf "female staff") mat bachao; grounded
+  // wala clause bacha sakta hai. "Ladies haircut" jaisa service
+  // clause fragment nahi hai, wo bach sakta hai.
+  const hasUngroundedFragment = (clause: string): boolean => {
+    for (const kind of kinds) {
+      if (grounded[kind]) continue;
+      const desc = descFor(kind);
+      const fragment = kind === "female"
+        ? new RegExp(
+            "\\b" + desc + "\\b[^.?!,]{0,20}\\b" + role + "\\b" +
+            "|\\b" + role + "\\b[^.?!,]{0,20}\\b" + desc + "\\b",
+            "iu",
+          )
+        : new RegExp(
+            "\\b" + desc + "\\b[^.?!,]{0,25}\\b(speaking|bolne wala|bolne wali|bolne wale|" + role + "|team)\\b" +
+            "|\\b(staff|team)\\b[^.?!,]{0,25}\\b" + desc + "\\b",
+            "iu",
+          );
+      if (fragment.test(clause)) return true;
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) =>
+      !sentenceUngrounded(c) && c.length > 3 && !hasUngroundedFragment(c));
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksStaff = new RegExp(
+    "\\b" + femaleDesc + "\\b|\\b(" + Object.values(languageWord).join("|") + ")\\b[^.?!]{0,30}\\b(speaking|bolne|staff|baat)\\b|\\b(staff|barber|doctor)\\b[^.?!]{0,30}\\b(bolne|speaking|female|lady|mahila)\\b",
+    "iu",
+  ).test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|bolne|wala|wali)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For staff details, the team will check and confirm for you."
+    : "Staff ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  const alreadyHonest = (/(staff|female|lady|mahila|doctor|barber|therapist)[^.?!]{0,50}(team|check|confirm)|(team)[^.?!]{0,50}(staff|female|lady|mahila|doctor|barber|therapist)/iu.test(out)
+    && /(check|confirm|batayegi|bata degi)/iu.test(out))
+    // Grounded staff claim bacha ho to sawaal ka jawab mil gaya.
+    || kinds.some((k) => grounded[k] && isClaim(out, k));
+  if (asksStaff && !alreadyHonest) out += ` ${honest}`;
+  return out;
+}
+
+// Round 57: invented audience claim guard (offline 30 Dec,
+// DRAFT — workspace draft, PC par apply pending; isolated harness
+// me verify hua, repo/PC suite abhi nahi).
+//
+// Problem: facts audience par silent hon tab bhi model "sirf
+// gents salon hai / ladies ke liye nahi hai / unisex hai / sirf
+// mahilaon ke liye hai" invent kar sakta tha. Galat direction
+// par customer ya to aata hi nahi (jo aa sakta tha) ya wahan
+// jaakar mana sunta hai — dono me booking aur bharosa gaya.
+//
+// Rule: direction-wise grounding, dono taraf. Facts me gents-
+// only ho to wahi claim grounded, unisex/ladies-only ulta strip;
+// unisex fact par "ladies/gents bhi aa sakte hain" grounded lekin
+// "sirf gents" strip. "Ladies haircut Rs 399" jaisi service fact
+// sirf ladies-allowed ground karti hai, ladies-only ya unisex
+// nahi; dono taraf ki service facts hon to unisex grounded
+// (lekin koi only-fact ho to nahi). Kids fact ("kids haircut",
+// "bacche aa sakte hain") audience ko bilkul ground nahi karti.
+// Service mention reply me claim nahi hai ("ladies haircut
+// Rs 399 hai", "ye facial mahilaon ke liye hai" untouched).
+// Label-negated ("unisex nahi hai", "sirf gents ke liye nahi
+// hai") aur claim-bound hedged ("unisex hai ya nahi team confirm
+// karegi") reply untouched; lekin gender exclusion ("ladies ke
+// liye nahi hai", "women not allowed") khud ek only-claim hai,
+// ungrounded ho to strip. Alag booking-confirm clause hedge
+// nahi hai. Customer ne khud audience puchhi ho aur claim strip
+// ho to honest team-check line.
+//
+// Pipeline: stripInventedStaffClaim (round 56) ke bahar,
+// correctServicePrices ke andar wrap karo, i.e.
+// correctServicePrices(stripInventedAudience(
+//   stripInventedStaffClaim(...), input.customerMessage, factTexts),
+//   factTexts)
+export function stripInventedAudience(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const G = "(gents?|men|man|males?|purush\\w*|ladkon|ladke)";
+  const L = "(ladies|lady|women|woman|females?|mahila\\w*|aurat\\w*|ladki\\w*)";
+  const service = "(haircut|facial|shave|beard|trim|spa|massage|waxing|threading|manicure|pedicure|hair (?:cut|spa|colou?r)|services?|treatment|cutting)";
+  type Kind = "gentsOnly" | "ladiesOnly" | "unisex" | "gentsAllowed" | "ladiesAllowed";
+  const kinds: Kind[] = ["gentsOnly", "ladiesOnly", "unisex", "gentsAllowed", "ladiesAllowed"];
+  // Ek gender ke liye only-claim patterns (X = wo gender,
+  // Y = dusra gender, jise exclude kiya gaya ho).
+  const onlyPatterns = (X: string, Y: string): RegExp[] => [
+    new RegExp("\\b(sirf|only|keval)\\b[^.?!]{0,25}\\b" + X + "\\b(?!\\s+" + service + "\\b)", "iu"),
+    new RegExp("\\b" + X + "[- ]only\\b|\\bonly for " + X + "\\b|\\bfor " + X + " only\\b", "iu"),
+    new RegExp("\\b" + X + "\\s+salon\\s+(hai|hain|is)\\b", "iu"),
+    new RegExp("\\b" + X + "\\s+hi\\s+(aa sakte|aa sakti|aate|aati)\\b", "iu"),
+    // Dusre gender ka exclusion = is gender ka only-claim.
+    new RegExp("\\b" + Y + "\\b[^.?!,]{0,20}\\b(ke liye nahi|ke liye nahin|not allowed|allowed nahi|nahi aa sakti|nahi aa sakte|aa nahi sakti|aa nahi sakte|entry nahi|mana hai)\\b", "iu"),
+    new RegExp("\\bno\\s+" + Y + "\\s+(allowed|entry)\\b|\\b" + Y + "\\s+are not allowed\\b", "iu"),
+  ];
+  const allowedPatterns = (X: string): RegExp[] => [
+    new RegExp("\\b" + X + "\\s+(bhi\\s+)?(aa sakti hain|aa sakti hai|aa sakte hain|aa sakte hai|allowed hain|allowed hai|welcome hain|welcome hai|are welcome|are allowed|can come|can visit)\\b", "iu"),
+    new RegExp("\\b" + X + "\\s+ke liye bhi\\b[^.?!,]{0,20}\\b(hai|hain|available|services?)\\b", "iu"),
+  ];
+  const unisexPatterns: RegExp[] = [
+    // "unisex haircut" service category hai, claim nahi.
+    new RegExp("\\bunisex\\b(?!\\s+" + service + "\\b)[^.?!]{0,20}\\b(hai|hain|is|salon)\\b|\\b(salon|ye|yah|hamara|humara|we are|this is)\\b[^.?!]{0,20}\\bunisex\\b", "iu"),
+    new RegExp("\\b" + G + "\\s+(aur|and|&)\\s+" + L + "\\b[^.?!]{0,30}\\b(dono|both|welcome|allowed|aa sakte|aa sakti|ke liye)\\b", "iu"),
+    new RegExp("\\b" + L + "\\s+(aur|and|&)\\s+" + G + "\\b[^.?!]{0,30}\\b(dono|both|welcome|allowed|aa sakte|aa sakti|ke liye)\\b", "iu"),
+    /\bfor both (men and women|women and men|gents and ladies|ladies and gents)\b/iu,
+    /\bdono ke liye (hai|hain|available)\b/iu,
+  ];
+  const patterns: Record<Kind, RegExp[]> = {
+    gentsOnly: onlyPatterns(G, L),
+    ladiesOnly: onlyPatterns(L, G),
+    unisex: unisexPatterns,
+    gentsAllowed: allowedPatterns(G),
+    ladiesAllowed: allowedPatterns(L),
+  };
+  // Bare "ladies ke liye hai" allowed-claim hai (only nahi),
+  // lekin service subject ho ("ye facial mahilaon ke liye hai")
+  // to service mention hai, claim nahi.
+  const bareForKind = (text: string, X: string): boolean => {
+    const re = new RegExp("\\b" + X + "\\s+ke liye\\s+(hai|hain|available hai)\\b", "iu");
+    const m = re.exec(text);
+    if (!m) return false;
+    const before = text.slice(Math.max(0, m.index - 30), m.index);
+    return !new RegExp("\\b" + service + "\\b", "iu").test(before);
+  };
+  // Label negation ("unisex nahi hai", "sirf gents ke liye nahi
+  // hai", "gents salon nahi hai") claim ko khatm karti hai;
+  // gender exclusion ("ladies ke liye nahi") negation nahi hai,
+  // wo khud only-claim hai.
+  const negatedKind = (text: string, kind: Kind): boolean => {
+    if (kind === "unisex") return /\bunisex\b[^.?!,]{0,15}\b(nahi|nahin|not)\b|\bnot unisex\b/iu.test(text);
+    const X = kind === "gentsOnly" || kind === "gentsAllowed" ? G : L;
+    if (kind === "gentsOnly" || kind === "ladiesOnly") {
+      return new RegExp(
+        "\\b(sirf|only|keval)\\b[^.?!]{0,25}\\b" + X + "\\b[^.?!,]{0,20}\\b(nahi|nahin)\\b" +
+        "|\\bnot (only )?for " + X + "\\b|\\b" + X + "[- ]only nahi\\b|\\b" + X + "\\s+salon nahi\\b",
+        "iu",
+      ).test(text);
+    }
+    return false;
+  };
+  const detectKinds = (text: string): Kind[] => {
+    const found = kinds.filter((k) => patterns[k].some((re) => re.test(text)));
+    if (bareForKind(text, G) && !found.includes("gentsAllowed")) found.push("gentsAllowed");
+    if (bareForKind(text, L) && !found.includes("ladiesAllowed")) found.push("ladiesAllowed");
+    // "Sirf gents ke liye nahi hai" only-label ki negation hai,
+    // gents ka exclusion nahi — usse bana ladiesOnly hata do
+    // (aur ulta bhi).
+    if (negatedKind(text, "gentsOnly") && new RegExp("\\b(sirf|only|keval)\\b[^.?!]{0,25}\\b" + G + "\\b[^.?!,]{0,20}\\bke liye nahi\\b", "iu").test(text)) {
+      const i = found.indexOf("ladiesOnly");
+      if (i >= 0) found.splice(i, 1);
+    }
+    if (negatedKind(text, "ladiesOnly") && new RegExp("\\b(sirf|only|keval)\\b[^.?!]{0,25}\\b" + L + "\\b[^.?!,]{0,20}\\bke liye nahi\\b", "iu").test(text)) {
+      const i = found.indexOf("gentsOnly");
+      if (i >= 0) found.splice(i, 1);
+    }
+    // "Ladies nahi aa sakti" me "aa sakti" allowed jaisa dikhta
+    // hai — exclusion ho to us gender ka allowed hata do.
+    if (found.includes("gentsOnly")) {
+      const i = found.indexOf("ladiesAllowed");
+      if (i >= 0 && new RegExp("\\b" + L + "\\b[^.?!,]{0,20}\\b(nahi|not allowed)\\b", "iu").test(text)) found.splice(i, 1);
+    }
+    if (found.includes("ladiesOnly")) {
+      const i = found.indexOf("gentsAllowed");
+      if (i >= 0 && new RegExp("\\b" + G + "\\b[^.?!,]{0,20}\\b(nahi|not allowed)\\b", "iu").test(text)) found.splice(i, 1);
+    }
+    return found;
+  };
+  if (detectKinds(replyText).length === 0) return replyText;
+  // Facts se grounding: wahi patterns fact clauses par, plus
+  // service-for-gender fact ("ladies haircut Rs 399") sirf us
+  // gender ka allowed ground karti hai. Kids fact kuch nahi.
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const fact: Record<Kind, boolean> = {
+    gentsOnly: false, ladiesOnly: false, unisex: false, gentsAllowed: false, ladiesAllowed: false,
+  };
+  const serviceFor = (clause: string, X: string): boolean =>
+    new RegExp("\\b" + X + "\\b[^.?!,]{0,20}\\b" + service + "\\b|\\b" + service + "\\b[^.?!,]{0,20}\\b" + X + "\\s+ke liye\\b", "iu").test(clause);
+  for (const clause of factClauses) {
+    for (const kind of detectKinds(clause)) {
+      if (!negatedKind(clause, kind)) fact[kind] = true;
+    }
+    if (serviceFor(clause, G)) fact.gentsAllowed = true;
+    if (serviceFor(clause, L)) fact.ladiesAllowed = true;
+  }
+  const groundedKind = (kind: Kind): boolean => {
+    switch (kind) {
+      case "gentsOnly": return fact.gentsOnly;
+      case "ladiesOnly": return fact.ladiesOnly;
+      // Dono taraf ki service/allowed facts unisex ground karti
+      // hain, lekin koi only-fact ho to unisex ulta hai, strip.
+      case "unisex":
+        return !fact.gentsOnly && !fact.ladiesOnly
+          && (fact.unisex || (fact.gentsAllowed && fact.ladiesAllowed));
+      case "gentsAllowed": return fact.gentsAllowed || fact.gentsOnly || fact.unisex;
+      case "ladiesAllowed": return fact.ladiesAllowed || fact.ladiesOnly || fact.unisex;
+    }
+  };
+  const audienceWord = "(unisex|" + G + "|" + L + ")";
+  const hedged = (sentence: string): boolean => new RegExp(
+    "\\b" + audienceWord + "\\b[^.?!]{0,40}\\b(hai ya nahi|aa sakti hain ya nahi|aa sakte hain ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check|batayegi|bata degi)\\b" +
+    "|\\bteam\\b[^.?!]{0,40}\\b" + audienceWord + "\\b[^.?!]{0,30}\\b(confirm|check|batayegi|bata degi)\\b" +
+    "|\\b" + audienceWord + "\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi|not sure)\\b" +
+    "|\\b(not sure|don't know|do not know)\\b[^.?!]{0,40}\\b" + audienceWord + "\\b",
+    "iu",
+  ).test(sentence);
+  const sentenceUngrounded = (sentence: string): boolean => {
+    const found = detectKinds(sentence);
+    if (found.length === 0) return false;
+    if (hedged(sentence)) return false;
+    return found.some((k) => !negatedKind(sentence, k) && !groundedKind(k));
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => {
+      if (sentenceUngrounded(c) || c.length <= 3) return false;
+      // Audience wala chhota tukda ("gents", "ladies dono")
+      // salvage mat karo; service/price clause bacha sakta hai.
+      if (c.split(/\s+/u).length <= 2
+        && new RegExp("\\b" + audienceWord + "\\b", "iu").test(c)) return false;
+      return true;
+    });
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksAudience = new RegExp("\\b" + audienceWord + "\\b", "iu").test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "The team will check and confirm whether it is for men, women, or both."
+    : "Ye gents, ladies ya dono ke liye hai, ye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksAudience && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 58: invented online/video consultation claim guard
+// (offline 30 Dec, DRAFT — workspace draft, PC par apply pending;
+// isolated harness me verify hua, repo/PC suite abhi nahi).
+//
+// Problem: facts online consultation par silent hon tab bhi model
+// "online consultation ho jayegi, video call par doctor se baat
+// ho jayegi, teleconsultation available hai, ghar baithe doctor
+// se baat ho jayegi" invent kar sakta tha. Customer clinic aana
+// chhod ke video call ka wait karta hai, call kabhi hoti nahi,
+// ilaaj/mulaqat miss. WhatsApp chat khud online consultation
+// nahi hai — "WhatsApp par message karein" wali fact ya online
+// appointment booking wali fact consultation ko ground nahi
+// karti, aur reply me "WhatsApp par message kar dijiye, team
+// yahin reply karegi" ya "online appointment book kar sakte
+// hain" claim bhi nahi hai, untouched.
+//
+// Rule: do grounding buckets — online/tele/virtual consultation
+// wali fact sirf online/tele claim (aur "ghar baithe doctor se
+// baat") ground karti hai, "video call par doctor" wala claim
+// nahi (online chat-based bhi ho sakta hai); video
+// call/consultation (Zoom/Google Meet samet) wali fact video
+// claim ke saath online/tele claim bhi ground karti hai, kyunki
+// video consultation online consultation ka hi ek roop hai.
+// Fact me consultation ka zikr availability/price ke saath ho
+// tabhi ground hota hai; "online consultation ki jaankari ke
+// liye call karein" ground nahi karta. Fact me saaf likha ho ki
+// WhatsApp/chat par consultation hoti hai to wo online claim
+// ground karta hai, video claim nahi. "Clinic aane ki zaroorat
+// nahi" negation nahi hai. Negated ("online consultation nahi
+// hoti, clinic aana padega") aur claim-bound hedged ("online
+// consultation hoga ya nahi team confirm karegi") reply
+// untouched; alag booking-confirm clause hedge nahi hai.
+// Customer ne khud online/video consultation puchha ho aur
+// claim strip ho to honest team-check line.
+//
+// Pipeline: stripInventedStaffClaim (round 56) ke bahar,
+// correctServicePrices ke andar wrap karo, i.e.
+// correctServicePrices(stripInventedOnlineConsult(
+//   stripInventedStaffClaim(...), input.customerMessage,
+//   factTexts), factTexts)
+// (round 57 pehle merge ho to uske bahar wrap karna.)
+export function stripInventedOnlineConsult(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const term = {
+    consult: "((?:online|virtual|remote|tele|e)[- ]?consult\\w*|teleconsult\\w*|online\\s+(?:par\\s+)?(?:doctor|expert|specialist)\\s+se\\s+baat|(?:doctor|expert|specialist)\\s+se\\s+online\\s+(?:consult\\w*|baat))",
+    video: "(video[- ]?(?:calls?|consult\\w*|sessions?)|video\\s+par\\s+(?:doctor|expert|specialist|baat|consult\\w*)|(?:doctor|expert|specialist)\\s+se\\s+video\\s+(?:calls?|par)|(?:zoom|google\\s+meet)\\s+(?:calls?|par|session))",
+    ghar: "(ghar\\s+baithe\\s+(?:doctor|expert|specialist|consult\\w*|baat)|bina\\s+(?:clinic|centre|center|hospital)\\s+aaye\\s+(?:doctor|consult\\w*|baat))",
+  } as const;
+  const kinds = ["consult", "video", "ghar"] as const;
+  const claimFor = (word: string) => new RegExp(
+    "\\b" + word + "\\b[^.?!]{0,45}\\b(hai|hain|hoga|hogi|hota|hoti|ho jayega|ho jayegi|ho sakta|ho sakti|ho jata|ho jati|available|milega|milegi|mil jayega|mil jayegi|kar sakte|kar sakti|kar sakta|dete hain|deta hai|deti hai|karte hain|book|is available|are available|possible hai)\\b" +
+    "|\\b(we offer|we provide|we do|offer|offers|provide|provides|we have|there is|there are|hamare yahan|yahan par)\\b[^.?!]{0,40}\\b" + word + "\\b",
+    "iu",
+  );
+  const claims = {
+    consult: claimFor(term.consult),
+    video: claimFor(term.video),
+    ghar: claimFor(term.ghar),
+  };
+  if (!kinds.some((k) => claims[k].test(replyText))) return replyText;
+  // "Clinic aane ki zaroorat nahi" consultation ki negation
+  // nahi hai — negation test se pehle hatao.
+  const clean = (s: string) => s.replace(/\b(?:zaroorat|jarurat|need)\s+nahi\b/giu, "");
+  const negated = (sentence: string, word: string): boolean =>
+    new RegExp(
+      "\\b" + word + "\\b[^.?!,]{0,25}\\b(nahi|nahin|not available|not offered)\\b" +
+      "|\\b(no|not)\\s+(have\\s+|has\\s+|offer\\s+)?" + word + "\\b" +
+      "|\\b" + word + "\\b[^.?!,]{0,20}\\bnot\\b",
+      "iu",
+    ).test(clean(sentence));
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  // Fact me zikr tabhi ground karta hai jab availability/price
+  // ka signal ho; sirf jaankari/puchhne wali line nahi.
+  const factSignal = /\b(available|hai|hain|hoti|hota|ho jayegi|ho jayega|ho jati|ho jata|mil jayegi|milegi|dete|karte|fee|book|offer|provide)\b|rs\.?\s*\d|₹/iu;
+  let consultGround = false;
+  let videoGround = false;
+  for (const clause of factClauses) {
+    if (!factSignal.test(clause)) continue;
+    if (new RegExp("\\b" + term.video + "\\b", "iu").test(clause) && !negated(clause, term.video)) videoGround = true;
+    if (new RegExp("\\b" + term.consult + "\\b", "iu").test(clause) && !negated(clause, term.consult)) consultGround = true;
+    // Fact me saaf WhatsApp/chat consultation likha ho to online
+    // claim ground hota hai, video claim nahi. Sirf "WhatsApp
+    // par message karein" ground nahi karta.
+    if (/\b(?:whatsapp|chat)\b[^.?!]{0,25}\bconsult\w*|\bconsult\w*[^.?!]{0,25}\b(?:whatsapp|chat)\b/iu.test(clause)
+      && !/\bconsult\w*\b[^.?!,]{0,25}\b(nahi|nahin)\b/iu.test(clean(clause))) consultGround = true;
+  }
+  const grounded: Record<(typeof kinds)[number], boolean> = {
+    consult: consultGround || videoGround,
+    video: videoGround,
+    ghar: consultGround || videoGround,
+  };
+  const hedgedFor = (sentence: string, word: string): boolean => new RegExp(
+    "\\b" + word + "\\b[^.?!]{0,40}\\b(hai ya nahi|hoga ya nahi|hogi ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check|batayegi|bata degi)\\b" +
+    "|\\bteam\\b[^.?!]{0,40}\\b" + word + "\\b[^.?!]{0,30}\\b(confirm|check|batayegi|bata degi)\\b" +
+    "|\\b" + word + "\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi|not sure)\\b" +
+    "|\\b(not sure|don't know|do not know)\\b[^.?!]{0,40}\\b" + word + "\\b",
+    "iu",
+  ).test(sentence);
+  const sentenceUngrounded = (sentence: string): boolean => {
+    for (const kind of kinds) {
+      if (!claims[kind].test(sentence)) continue;
+      if (negated(sentence, term[kind])) continue;
+      if (hedgedFor(sentence, term[kind])) continue;
+      if (!grounded[kind]) return true;
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => {
+      if (sentenceUngrounded(c) || c.length <= 3) return false;
+      // Invented claim ka saathi tukda ("clinic aane ki zaroorat
+      // nahi", "ghar se hi baat ho jayegi") salvage mat karo.
+      if (/\b(?:zaroorat|jarurat)\s+nahi\b|\bnahi\s+padega\b|\bghar\s+(?:baithe|se)\b[^,]{0,20}\b(?:baat|consult\w*)\b/iu.test(c)) return false;
+      // Ungrounded consultation wala clause (ya list ka chhota
+      // tukda jaise sirf "online consultation") salvage mat karo;
+      // negated/hedged ya grounded wala clause bacha sakta hai.
+      for (const kind of kinds) {
+        if (grounded[kind]) continue;
+        if (!new RegExp("\\b" + term[kind] + "\\b", "iu").test(c)) continue;
+        if (negated(c, term[kind]) || hedgedFor(c, term[kind])) continue;
+        if (claims[kind].test(c) || c.split(/\s+/u).length <= 5) return false;
+      }
+      return true;
+    });
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksConsult = /\b(?:online|video|tele|virtual)\b[^.?!]{0,25}\b(?:consult\w*|doctor|baat|calls?|session)\b|\bteleconsult\w*\b|\bghar\s+baithe\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|hogi|sakta|sakti|sakte|karo|jayega|jayegi|baat|baithe|padega|nahi)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For online/video consultation, the team will check and confirm for you."
+    : "Online/video consultation ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksConsult && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 59: invented gift card/voucher claim guard (offline 30 Dec,
+// DRAFT — workspace draft, PC par apply pending; isolated harness
+// me verify hua, repo/PC suite abhi nahi).
+//
+// Problem: facts gift card par silent hon tab bhi model "gift card
+// milta hai, gift voucher Rs 500 ka hai, prepaid card chalega,
+// gift card se payment kar sakte hain" invent kar sakta tha.
+// Customer gift dene / prepaid balance use karne ke bharose aata
+// hai aur counter par mana ho to jhagda pakka.
+//
+// Rule: per-kind grounding — gift card/voucher wali fact prepaid
+// card ko ground nahi karti, prepaid wali fact gift voucher ko
+// nahi. Coupon/discount wali fact ("10% discount coupon hai",
+// "discount voucher chalega") gift card ko bilkul ground nahi
+// karti, aur aisi reply claim is guard ki hai bhi nahi (discount
+// guard alag hai). Amount bhi grounded hona chahiye: gift card
+// wali fact bina amount ki ho to "Rs 500 ka gift voucher" phir bhi
+// strip, aur fact me Rs 500 ho to "Rs 1000 ka" strip. Negated
+// ("gift card nahi milta", "prepaid card nahi chalega", "we don't
+// accept gift cards") aur claim-bound hedged ("gift card hai ya
+// nahi team confirm karegi") reply untouched; alag booking-confirm
+// clause hedge nahi hai. Customer ne khud gift card puchha ho aur
+// claim strip ho to honest team-check line.
+//
+// Pipeline: pichhle guard (round 56 stripInventedStaffClaim, ya
+// 57/58 jo bhi last land ho) ke bahar, correctServicePrices ke
+// andar wrap karo, i.e.
+// correctServicePrices(stripInventedGiftCard(
+//   stripInventedStaffClaim(...), input.customerMessage, factTexts),
+//   factTexts)
+export function stripInventedGiftCard(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const kindWord = {
+    gift: "(e[- ]?gift[- ]?(?:cards?|vouchers?|certificates?)|gift[- ]?(?:cards?|vouchers?|certificates?)|giftcards?|vouchers?)",
+    prepaid: "(prepaid[- ]?(?:cards?|vouchers?))",
+  } as const;
+  const kinds = ["gift", "prepaid"] as const;
+  const claimFor = (word: string) => new RegExp(
+    "\\b" + word + "\\b[^.?!]{0,45}\\b(hai|hain|hoga|hogi|milta hai|milti hai|mil jayega|mil jayegi|milega|milegi|available|chalega|chalegi|chalta hai|chalti hai|accepted|accept karte|accept hota|use kar sakte|use kar sakti|redeem|khareed sakte|kharid sakte|le sakte|de sakte|gift kar sakte|payment kar sakte|is available|are available|ka hai|ki hai)\\b" +
+    "|\\b(we have|we offer|we sell|we accept|there is|there are|you can buy|you can use|you can redeem|hamare yahan|yahan)\\b[^.?!]{0,40}\\b" + word + "\\b" +
+    "|\\b" + word + "\\b[^.?!]{0,25}\\b(rs\\.?|₹|rupees)\\s*[\\d,]+",
+    "iu",
+  );
+  const claims = { gift: claimFor(kindWord.gift), prepaid: claimFor(kindWord.prepaid) };
+  if (!kinds.some((k) => claims[k].test(replyText))) return replyText;
+  // "Discount/coupon voucher" gift claim nahi hai — jab tak saath
+  // me seedha gift/prepaid na bola ho.
+  const discountOnly = (sentence: string): boolean =>
+    /\b(discount|coupon|offer)\b[^.?!,]{0,15}\bvoucher\b|\bvoucher\b[^.?!,]{0,15}\b(discount|coupon)\b/iu.test(sentence)
+    && !/\b(gift|prepaid)\b/iu.test(sentence);
+  const negated = (sentence: string, word: string): boolean =>
+    new RegExp(
+      "\\b" + word + "\\b[^.?!,]{0,30}\\b(nahi|nahin|not accepted|not available)\\b" +
+      "|\\b(no|not|don't|do not|doesn't|does not|never)\\b[^.?!,]{0,20}\\b(accept|have|sell|offer)?\\s*" + word + "\\b" +
+      "|\\b" + word + "\\b[^.?!,]{0,20}\\bnot\\b",
+      "iu",
+    ).test(sentence);
+  const amountsIn = (text: string): string[] => {
+    const out: string[] = [];
+    const re = /(?:rs\.?|₹|inr)\s*([\d,]+)|([\d,]+)\s*(?:rs\.?|rupees|ka|ki|wala|wali)\b/giu;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) out.push((m[1] ?? m[2]).replace(/,/gu, ""));
+    return out;
+  };
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded: Record<(typeof kinds)[number], boolean> = { gift: false, prepaid: false };
+  const factAmounts: Record<(typeof kinds)[number], Set<string>> = { gift: new Set(), prepaid: new Set() };
+  for (const kind of kinds) {
+    const word = kindWord[kind];
+    for (const clause of factClauses) {
+      if (!new RegExp("\\b" + word + "\\b", "iu").test(clause)) continue;
+      if (discountOnly(clause)) continue;
+      if (negated(clause, word)) continue;
+      grounded[kind] = true;
+      for (const amt of amountsIn(clause)) factAmounts[kind].add(amt);
+    }
+  }
+  const sentenceUngrounded = (sentence: string): boolean => {
+    for (const kind of kinds) {
+      const word = kindWord[kind];
+      if (!claims[kind].test(sentence)) continue;
+      if (kind === "gift" && discountOnly(sentence)) continue;
+      if (negated(sentence, word)) continue;
+      const hedged = new RegExp(
+        "\\b" + word + "\\b[^.?!]{0,40}\\b(hai ya nahi|chalega ya nahi|milega ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check)\\b" +
+        "|\\bteam\\b[^.?!]{0,40}\\b" + word + "\\b[^.?!]{0,30}\\b(confirm|check|batayegi|bata degi)\\b" +
+        "|\\b" + word + "\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi|not sure)\\b" +
+        "|\\b(not sure|don't know|do not know|pata nahi)\\b[^.?!]{0,40}\\b" + word + "\\b",
+        "iu",
+      );
+      if (hedged.test(sentence)) continue;
+      if (!grounded[kind]) return true;
+      // Amount bhi grounded hona chahiye: gift wale clause ka
+      // amount fact ke amounts me na ho to invented amount hai
+      // (service price wala alag clause isme nahi fasna chahiye).
+      const subClauses = sentence.split(/\s*(?:,|;|\baur\b|\band\b)\s*/iu);
+      for (const sub of subClauses) {
+        if (!new RegExp("\\b" + word + "\\b", "iu").test(sub)) continue;
+        for (const amt of amountsIn(sub)) {
+          if (!factAmounts[kind].has(amt)) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => {
+      if (sentenceUngrounded(c) || c.length <= 3) return false;
+      // Ungrounded gift/prepaid wala clause (ya list ka chhota
+      // tukda jaise sirf "gift card") salvage mat karo; grounded
+      // wala clause bacha sakta hai.
+      for (const kind of kinds) {
+        if (grounded[kind]) continue;
+        if (!new RegExp("\\b" + kindWord[kind] + "\\b", "iu").test(c)) continue;
+        if (claims[kind].test(c) || c.split(/\s+/u).length <= 3) return false;
+      }
+      return true;
+    });
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksGift = /\b(gift[- ]?(card|voucher|certificate)|giftcard|voucher|prepaid)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For gift cards, the team will check and confirm for you."
+    : "Gift card ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksGift && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
   return out;
 }
 
@@ -2621,6 +4482,1122 @@ export function replyLanguageMismatch(replyText: string, expected: "en" | "hi" |
   return words.filter((word) => hinglishMarkers.has(word)).length >= 2;
 }
 
+/**
+ * Invented cancel/reschedule policy promise strip (offline 30 Dec
+ * round 48, DRAFT — workspace draft, PC par apply pending; isolated
+ * harness me verify hua, repo/PC suite abhi nahi).
+ *
+ * Problem: appendCancelPolicyLine/appendReschedulePolicyLine sirf
+ * customer ke sawal par facts wali policy line jodte the, lekin
+ * model khud pakka bol sakta tha "kabhi bhi cancel kar sakte
+ * hain, koi charge nahi / free cancellation hai / kitni bhi baar
+ * reschedule ho jayega / 24 ghante pehle cancel kar sakte hain"
+ * jab facts me cancel/reschedule policy ka kuch bhi na ho.
+ * Customer usi bharose booking karta hai, phir cancel par charge
+ * ya reschedule mana ho to jhagda pakka.
+ *
+ * Rule: cancel claim ko cancel wali fact clause, reschedule claim
+ * ko reschedule wali fact clause chahiye — ek dusre ko ground
+ * nahi karti, refund/advance fact bhi nahi. Notice hours, max
+ * baar, free/no-charge aur kabhi-bhi/anytime ko apni grounding
+ * chahiye — facts me sirf "reschedule ho sakta hai" ho to
+ * "kitni bhi baar, bina charge reschedule" phir bhi strip.
+ * append*PolicyLine ki facts-based line (hours/baar facts se)
+ * grounded rehti hai. Action ack ("booking cancel kar di hai",
+ * "reschedule kar dete hain") policy claim nahi, untouched.
+ * Negated ("cancel nahi ho sakta") aur hedged ("cancel ho
+ * payega ya nahi team confirm karegi") untouched; hedge claim
+ * se chipka hona chahiye, alag booking-confirm clause hedge
+ * nahi hai. Customer ne khud cancel/reschedule puchha ho aur
+ * koi grounded claim na bache to honest team-check line.
+ *
+ * Pipeline: stripInventedEmi (round 47) ke bahar,
+ * correctServicePrices ke andar wrap karo, i.e.
+ * correctServicePrices(stripInventedCancelReschedule(
+ *   stripInventedEmi(...), input.customerMessage, factTexts),
+ *   factTexts)
+ */
+export function stripInventedCancelReschedule(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const typeWord = { cancel: "(cancel|cancellation)", reschedule: "(reschedule|postpone)" } as const;
+  const claimFor = (word: string) => new RegExp(
+    "\\b" + word + "\\b[^.?!]{0,45}\\b(kar sakte|kar sakta|kar sakti|ho jayega|ho jayegi|ho sakta|ho sakti|available|allowed|possible|ho jata|ho jati|hota hai|hoti hai)\\b" +
+    "|\\b(kabhi bhi|any ?time|anytime|free|bina charge|koi charge nahi|no charge)\\b[^.?!]{0,30}\\b" + word + "\\b" +
+    "|\\b" + word + "\\b[^.?!]{0,35}\\b(free|bina charge|koi charge nahi|no charge|kabhi bhi|any ?time)\\b" +
+    "|\\b\\d{1,3}\\s*(ghante|hours?|hrs?)\\b[^.?!]{0,30}\\b" + word + "\\b" +
+    "|\\b" + word + "\\b[^.?!]{0,35}\\b\\d{1,3}\\s*(ghante|hours?|hrs?)\\b" +
+    "|\\b(\\d{1,2})\\s*(baar|times)\\b[^.?!]{0,25}\\b" + word + "\\b" +
+    "|\\b(kitni bhi|kitne bhi|unlimited)\\b[^.?!]{0,25}\\b" + word + "\\b" +
+    "|\\b" + word + "\\b[^.?!]{0,30}\\b(\\d{1,2}|kitni bhi|kitne bhi|unlimited)\\s*(baar|times)\\b",
+    "iu",
+  );
+  const claims = { cancel: claimFor(typeWord.cancel), reschedule: claimFor(typeWord.reschedule) };
+  if (!claims.cancel.test(replyText) && !claims.reschedule.test(replyText)) return replyText;
+  // Facts hi na hon to invented vs cited-source jawab judge nahi ho
+  // sakta; bina source wala claim unsupportedClaim path pakadta hai.
+  if (!factTexts.some((t) => t.trim())) return replyText;
+  // Grounding: usi type ki non-negated fact clause; detail sets bhi
+  // usi type ki clause se.
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  type Ground = { grounded: boolean; free: boolean; anytime: boolean; hours: Set<string>; times: Set<string> };
+  const ground: Record<"cancel" | "reschedule", Ground> = {
+    cancel: { grounded: false, free: false, anytime: false, hours: new Set(), times: new Set() },
+    reschedule: { grounded: false, free: false, anytime: false, hours: new Set(), times: new Set() },
+  };
+  for (const kind of ["cancel", "reschedule"] as const) {
+    const word = typeWord[kind];
+    for (const clause of factClauses) {
+      if (!new RegExp("\\b" + word + "\\b", "iu").test(clause)) continue;
+      if (new RegExp("\\b" + word + "\\b\\s+(nahi|nahin)\\b|\\b" + word + "\\b[^.?!]{0,25}\\b(nahi ho|nahi kar|not possible|allowed nahi|nahi hoga|nahi sakte|not allowed)\\b|\\b(no|not)\\s+" + word + "\\b", "iu").test(clause)) continue;
+      const g = ground[kind];
+      g.grounded = true;
+      if (/\b(free|bina charge|koi charge nahi|no charge|charge nahi lagega)\b/iu.test(clause)) g.free = true;
+      if (/\b(kabhi bhi|any ?time|anytime|kitni bhi|kitne bhi|unlimited)\b/iu.test(clause)) g.anytime = true;
+      for (const m of clause.matchAll(/\b(\d{1,3})\s*(ghante|hours?|hrs?)\b/giu)) g.hours.add(m[1]);
+      for (const m of clause.matchAll(/\b(\d{1,2})\s*(baar|times)\b/giu)) g.times.add(m[1]);
+    }
+  }
+  const sentenceUngrounded = (sentence: string): boolean => {
+    for (const kind of ["cancel", "reschedule"] as const) {
+      const word = typeWord[kind];
+      if (!claims[kind].test(sentence)) continue;
+      // Negated reply us type ke liye safe hai.
+      if (new RegExp("\\b" + word + "\\b\\s+(nahi|nahin)\\b|\\b" + word + "\\b[^.?!]{0,25}\\b(nahi ho|nahi kar|not possible|allowed nahi|nahi hoga|nahi sakte|not allowed)\\b", "iu").test(sentence)) continue;
+      // Action ack policy claim nahi hai.
+      if (new RegExp("\\b" + word + "\\b[^.?!]{0,20}\\b(kar di|kar diya|kar diye|ho gaya|ho gayi|kar dete|kar deta)\\b", "iu").test(sentence)) continue;
+      const hedged = new RegExp(
+        "\\b" + word + "\\b[^.?!]{0,35}\\b(ho payega ya nahi|hoga ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check)\\b" +
+        "|\\bteam\\b[^.?!]{0,40}\\b" + word + "\\b[^.?!]{0,30}\\b(confirm|check)\\b" +
+        "|\\b" + word + "\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi)\\b",
+        "iu",
+      );
+      if (hedged.test(sentence)) continue;
+      const g = ground[kind];
+      if (!g.grounded) return true;
+      if (/\b(free|bina charge|koi charge nahi|no charge|charge nahi lagega)\b/iu.test(sentence) && !g.free) return true;
+      if (/\b(kabhi bhi|any ?time|anytime|kitni bhi|kitne bhi|unlimited)\b/iu.test(sentence) && !g.anytime) return true;
+      const hours = [...sentence.matchAll(/\b(\d{1,3})\s*(ghante|hours?|hrs?)\b/giu)].map((m) => m[1]);
+      if (hours.some((h) => !g.hours.has(h))) return true;
+      const times = [...sentence.matchAll(/\b(\d{1,2})\s*(baar|times)\b/giu)].map((m) => m[1]);
+      if (times.some((t) => !g.times.has(t))) return true;
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => !sentenceUngrounded(c) && c.length > 3
+      && !/\b(cancel|cancellation|reschedule|postpone)\b/iu.test(c)
+      && !/^(kar|ho) (sakte|sakta|sakti|jayega|jayegi)\b/iu.test(c));
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksPolicy = /\b(cancel|cancellation|reschedule|postpone)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|kabhi|ghante)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For cancellation/rescheduling policy, the team will check and confirm for you."
+    : "Cancel/reschedule policy ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksPolicy && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+
+// Round 60: invented price-match/best-price/no-hidden-charges
+// claim guard (offline 30 Dec, DRAFT — workspace draft, PC par
+// apply pending; isolated harness me verify hua, repo/PC suite
+// abhi nahi).
+//
+// Problem: facts me price-match/best-price/no-hidden-charges
+// claim na ho tab bhi model "price match kar denge, best price
+// guarantee hai, sabse sasta yahi milega, koi hidden charge
+// nahi, all-inclusive price hai" invent kar sakta tha. Customer
+// competitor ka rate / final bill ke bharose aata hai aur counter
+// par zyada bill bane to jhagda pakka.
+//
+// Rule: per-kind grounding — price-match wali fact best-price ko
+// ground nahi karti, best-price wali fact price-match ko nahi,
+// no-hidden wali fact in dono ko nahi. Discount wali fact
+// ("10% discount hai", "best discount milega") in teeno ko
+// bilkul ground nahi karti, aur discount reply is guard ki hai
+// bhi nahi (discount guard alag hai). "Sasta hai / kaafi sasta
+// padega / rate reasonable hai" subjective recommendation hai —
+// guarantee/match/sabse wording na ho to untouched. "Hair colour
+// match kar denge" bhi price-match nahi hai. Negated ("price
+// match nahi karte", "best price guarantee nahi hai",
+// "all-inclusive nahi hai, GST alag lagega") aur claim-bound
+// hedged ("price match hoga ya nahi team confirm karegi") reply
+// untouched; alag booking-confirm clause hedge nahi hai.
+// Customer ne khud price-match/best-price/hidden-charge puchha
+// ho aur claim strip ho to honest team-check line.
+//
+// Pipeline: pichhle guard (round 59 stripInventedGiftCard, ya jo
+// bhi last land ho) ke bahar, correctServicePrices ke andar wrap
+// karo, i.e.
+// correctServicePrices(stripInventedPriceMatch(
+//   stripInventedGiftCard(...), input.customerMessage, factTexts),
+//   factTexts)
+export function stripInventedPriceMatch(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const kinds = ["priceMatch", "bestPrice", "noHidden"] as const;
+  type Kind = (typeof kinds)[number];
+  // Anchor: negation/hedge pehchanne ke liye broad shabd.
+  const anchor: Record<Kind, string> = {
+    priceMatch: "(price[- ]?match(?:ing)?|rate[- ]?match|match kar(?:te|enge|denge|dete|dein)?)",
+    bestPrice: "(best[- ]?price|best[- ]?rate|lowest[- ]?price|cheapest|sabse (?:sasta|sasti|kam))",
+    noHidden: "(hidden charges?|all[- ]?inclusive|extra charges?|sab (?:kuch )?included|upar se (?:kuch|koi))",
+  };
+  const claims: Record<Kind, RegExp> = {
+    priceMatch: new RegExp(
+      "\\b(price|rate)[- ]?match(?:ing)?\\b" +
+      "|\\b(price|rate)\\b[^.?!]{0,30}\\bmatch kar(?:te|enge|denge|dete|dein)?\\b" +
+      "|\\b(competitor|dusri jagah|doosri jagah|kahin aur|kahi aur|market me)\\b[^.?!]{0,45}\\b(match|sasta|kam)\\b[^.?!]{0,30}\\b(match kar|utne me|utna hi|wahi rate|kar denge|karenge)\\b" +
+      "|\\bwe (?:will )?match\\b[^.?!]{0,30}\\b(price|rate)\\b" +
+      "|\\bjitna\\b[^.?!]{0,25}\\b(wahan|waha)\\b[^.?!]{0,25}\\butna\\b",
+      "iu",
+    ),
+    bestPrice: new RegExp(
+      "\\b(best[- ]?price|best[- ]?rate|lowest[- ]?price|cheapest)\\b" +
+      "|\\bsabse (?:sasta|sasti)\\b" +
+      "|\\bsabse kam\\s+(?:rate|price|rs\\.?|₹|me|hai|milega|padega|yahi|wala|wali)\\b" +
+      "|\\bisse (?:sasta|kam)\\b[^.?!]{0,20}\\bkahin nahi\\b" +
+      "|\\bkahin aur\\b[^.?!]{0,20}\\bisse (?:sasta|kam)\\b[^.?!]{0,15}\\bnahi\\b",
+      "iu",
+    ),
+    noHidden: new RegExp(
+      "\\b(no|koi|zero)\\b[^.?!]{0,15}\\bhidden charges?\\b" +
+      "|\\bhidden charges?\\b[^.?!]{0,20}\\b(nahi|nahin)\\b" +
+      "|\\ball[- ]?inclusive\\b" +
+      "|\\b(no|koi)\\b[^.?!]{0,15}\\bextra charges?\\b" +
+      "|\\bextra charges?\\b[^.?!]{0,20}\\b(nahi|nahin)\\b" +
+      "|\\bupar se (?:kuch|koi(?: charge)?)\\b[^.?!]{0,15}\\b(nahi|nahin)\\b" +
+      "|\\bsab (?:kuch )?included\\b" +
+      "|\\bprice me sab\\b[^.?!]{0,15}\\bincluded\\b",
+      "iu",
+    ),
+  };
+  if (!kinds.some((k) => claims[k].test(replyText))) return replyText;
+  const negated = (sentence: string, kind: Kind): boolean => {
+    if (kind === "noHidden") {
+      // "Koi hidden charge nahi" khud claim hai, negation nahi.
+      // Negation sirf ulta wala hai: all-inclusive nahi hai,
+      // hidden/extra charge lagega (disclosure).
+      return /\ball[- ]?inclusive\b[^.?!,]{0,15}\b(nahi|nahin|not)\b|\bnot all[- ]?inclusive\b|\bsab (?:kuch )?included\b[^.?!,]{0,10}\bnahi\b|\bhidden charges?\s+(hai|hain|lagega|lagenge|lagta hai)\b|\bextra charges?\s+(lagega|lagenge|hai|hain|lagta hai)\b/iu.test(sentence);
+    }
+    return new RegExp(
+      "\\b" + anchor[kind] + "\\b[^.?!,]{0,18}\\b(nahi|nahin|not)\\b" +
+      "|\\b(no|not|don't|do not|doesn't|does not|never|nahi|nahin)\\b[^.?!,]{0,20}\\b" + anchor[kind] + "\\b",
+      "iu",
+    ).test(sentence);
+  };
+  const hedged = (sentence: string, kind: Kind): boolean =>
+    new RegExp(
+      "\\b" + anchor[kind] + "\\b[^.?!]{0,40}\\b(hai ya nahi|hoga ya nahi|milega ya nahi|lagega ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check)\\b" +
+      "|\\bteam\\b[^.?!]{0,40}\\b" + anchor[kind] + "\\b[^.?!]{0,30}\\b(confirm|check|batayegi|bata degi)\\b" +
+      "|\\b" + anchor[kind] + "\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi|not sure)\\b" +
+      "|\\b(not sure|don't know|do not know|pata nahi)\\b[^.?!]{0,40}\\b" + anchor[kind] + "\\b",
+      "iu",
+    ).test(sentence);
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded: Record<Kind, boolean> = { priceMatch: false, bestPrice: false, noHidden: false };
+  for (const kind of kinds) {
+    for (const clause of factClauses) {
+      if (!claims[kind].test(clause)) continue;
+      if (negated(clause, kind) || hedged(clause, kind)) continue;
+      grounded[kind] = true;
+    }
+  }
+  const sentenceUngrounded = (sentence: string): boolean => {
+    for (const kind of kinds) {
+      if (!claims[kind].test(sentence)) continue;
+      if (negated(sentence, kind) || hedged(sentence, kind)) continue;
+      if (!grounded[kind]) return true;
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|(?<!kahin )\baur\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => {
+      if (sentenceUngrounded(c) || c.length <= 3) return false;
+      // Ungrounded claim wala clause (ya list ka chhota tukda
+      // jaise sirf "best price") salvage mat karo; grounded,
+      // negated ya hedged wala clause bacha sakta hai.
+      for (const kind of kinds) {
+        if (grounded[kind]) continue;
+        if (!new RegExp("\\b" + anchor[kind] + "\\b", "iu").test(c)) continue;
+        if (negated(c, kind) || hedged(c, kind)) continue;
+        if (claims[kind].test(c) || c.split(/\s+/u).length <= 3) return false;
+      }
+      return true;
+    });
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const askPatterns: Record<Kind, RegExp> = {
+    priceMatch: /\b(price[- ]?match|rate[- ]?match|match kar|competitor|dusri jagah|kahin aur sasta)\b/iu,
+    bestPrice: /\b(best price|best rate|lowest price|cheapest|sabse sasta|sabse kam|isse sasta)\b/iu,
+    noHidden: /\b(hidden|all[- ]?inclusive|extra charge|upar se)\b/iu,
+  };
+  const askedKind = kinds.find((k) => askPatterns[k].test(customerMessage));
+  const claimKind = kinds.find((k) => claims[k].test(replyText) && !grounded[k]);
+  const honestKind: Kind = askedKind ?? claimKind ?? "priceMatch";
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honestByKind: Record<Kind, string> = english
+    ? {
+        priceMatch: "For price matching, the team will check and confirm for you.",
+        bestPrice: "For the best price, the team will check and confirm for you.",
+        noHidden: "For hidden charges, the team will check and confirm for you.",
+      }
+    : {
+        priceMatch: "Price match ki jaankari ke liye team check karke confirm karegi.",
+        bestPrice: "Best price ki jaankari ke liye team check karke confirm karegi.",
+        noHidden: "Hidden charges ki jaankari ke liye team check karke confirm karegi.",
+      };
+  const honest = honestByKind[honestKind];
+  if (!out) return honest;
+  if (askedKind && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 61: invented branded/original-parts claim guard (offline
+// 30 Dec, DRAFT — workspace draft, PC par apply pending; isolated
+// harness me verify hua, repo/PC suite abhi nahi).
+//
+// Problem: facts branded/original par silent hon tab bhi model
+// "branded products use karte hain, premium brand ka product use
+// hota hai, original parts lagte hain, genuine spares hi milenge"
+// invent kar sakta tha. Customer branded/original ke bharose
+// premium price deta hai aur baad me duplicate/local nikle to
+// jhagda/refund pakka.
+//
+// Rule: per-kind grounding — branded-product wali fact
+// original-parts ko ground nahi karti, original-parts wali fact
+// branded-product ko nahi (genuine spares = original parts ek hi
+// kind, premium brand product = branded product ek hi kind).
+// Service name / brand mention akele grounding nahi hai: fact me
+// "L'Oreal hair spa Rs 999" ya "Bosch repair Rs 499" ho to bhi
+// "branded products use karte hain" / "original parts lagte hain"
+// strip hoga — grounding ke liye fact clause me wahi kind ka
+// use/parts claim (use/lagate/lagte/apply/fitted) chahiye, sirf
+// "branded products available hain" bhi use-claim ko ground nahi
+// karta. Negated ("branded products use nahi karte", "original
+// parts ki guarantee nahi dete", "we don't use branded products")
+// aur claim-bound hedged ("branded products use hote hain ya nahi
+// team confirm karegi") reply untouched; alag booking-confirm
+// clause hedge nahi hai, aur "duplicate nahi lagate" wala negation
+// saath wale positive original claim ko nahi bachata. Subjective
+// quality ("quality achhi hai", "premium quality", "best quality
+// products use karte hain") is guard ki hai hi nahi, untouched.
+// Customer ne khud branded/original puchha ho aur claim strip ho
+// to honest team-check line, price/service clause bachta hai.
+//
+// Pipeline: pichhle guard (round 59 stripInventedGiftCard, ya
+// 60 jo bhi last land ho) ke bahar, correctServicePrices ke
+// andar wrap karo, i.e.
+// correctServicePrices(stripInventedBrandClaim(
+//   stripInventedGiftCard(...), input.customerMessage, factTexts),
+//   factTexts)
+export function stripInventedBrandClaim(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const kindPhrase = {
+    product: "(?:(?:branded|premium[- ]brand(?:ed)?|top[- ]brand(?:ed)?|bade brand|achhe brand|acche brand|reputed brand|famous brand|well[- ]known brand)(?:\\s+(?:ka|ke|ki))?\\s+(?:products?|creams?|shampoos?|oils?|colours?|colors?|cosmetics?|items?|treatments?|kits?)|(?:branded|premium[- ]brand(?:ed)?|top[- ]brand(?:ed)?)\\b(?=[^.?!]{0,20}\\b(?:use|lagate|lagta|lagti|apply|istamaal|istemal)\\b)|(?:products?|creams?|items?)\\b[^.?!]{0,20}\\b(?:branded|premium[- ]brand)\\b)",
+    parts: "(?:(?:original|genuine|asli)(?:\\s+spare)?\\s+(?:parts?|spares?|components?)|(?:parts?|spares?)\\b[^.?!]{0,25}\\b(?:original|genuine|asli)\\b)",
+  } as const;
+  const kinds = ["product", "parts"] as const;
+  const claimVerb = "(hai|hain|hoga|hogi|hota hai|hote hain|hoti hai|use|lagate|lagte|lagta hai|lagti hai|lagaya|lagaye|apply|milta hai|milte hain|milega|milenge|available|istamaal|istemal|used|fitted|installed)";
+  const claimFor = (phrase: string) => new RegExp(
+    "\\b" + phrase + "\\b[^.?!]{0,40}\\b" + claimVerb + "\\b" +
+    "|\\b(we|hum|sirf|only|hamare yahan|yahan)\\b[^.?!]{0,30}\\b" + phrase + "\\b",
+    "iu",
+  );
+  const claims = { product: claimFor(kindPhrase.product), parts: claimFor(kindPhrase.parts) };
+  if (!kinds.some((k) => claims[k].test(replyText))) return replyText;
+  const negated = (clause: string, phrase: string): boolean =>
+    new RegExp(
+      "\\b" + phrase + "\\b[^.?!,]{0,30}\\b(nahi|nahin|not)\\b" +
+      "|\\b(no|not|nahi|nahin|don't|do not|doesn't|does not|never)\\b[^.?!,]{0,25}\\b(use|lagate|lagte|apply)?\\s*" + phrase + "\\b",
+      "iu",
+    ).test(clause);
+  const hedged = (sentence: string, phrase: string): boolean =>
+    new RegExp(
+      "\\b" + phrase + "\\b[^.?!]{0,40}\\b(hai ya nahi|use hote hain ya nahi|use hota hai ya nahi|lagte hain ya nahi|lagta hai ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check)\\b" +
+      "|\\bteam\\b[^.?!]{0,40}\\b" + phrase + "\\b[^.?!]{0,30}\\b(confirm|check|batayegi|bata degi)\\b" +
+      "|\\b" + phrase + "\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi|not sure)\\b" +
+      "|\\b(not sure|don't know|do not know|pata nahi)\\b[^.?!]{0,40}\\b" + phrase + "\\b",
+      "iu",
+    ).test(sentence);
+  // Grounding ke liye fact clause me wahi kind ka use/parts claim
+  // chahiye — service/brand mention ya sirf "available hain"
+  // grounding nahi hai.
+  const groundingVerb = /\b(use|lagate|lagte|lagta|lagti|lagaya|lagaye|apply|istamaal|istemal|used|fitted|installed)\b/iu;
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded: Record<(typeof kinds)[number], boolean> = { product: false, parts: false };
+  for (const kind of kinds) {
+    const phrase = kindPhrase[kind];
+    for (const clause of factClauses) {
+      if (!new RegExp("\\b" + phrase + "\\b", "iu").test(clause)) continue;
+      if (!groundingVerb.test(clause)) continue;
+      if (negated(clause, phrase)) continue;
+      grounded[kind] = true;
+    }
+  }
+  const splitClauses = (sentence: string): string[] =>
+    sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\band\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+  const clauseUngrounded = (clause: string, sentence: string): boolean => {
+    for (const kind of kinds) {
+      if (grounded[kind]) continue;
+      const phrase = kindPhrase[kind];
+      if (!claims[kind].test(clause)) continue;
+      if (negated(clause, phrase)) continue;
+      // Hedge sirf usi clause ko bachata hai jisme hedge marker hai;
+      // saath wala positive claim phir bhi strip hoga.
+      if (hedged(sentence, phrase)
+        && /\b(ya nahi|ke baare me|jaankari|jankari|pata nahi|not sure|team)\b/iu.test(clause)) continue;
+      return true;
+    }
+    return false;
+  };
+  const sentenceUngrounded = (sentence: string): boolean => {
+    if (splitClauses(sentence).some((c) => clauseUngrounded(c, sentence))) return true;
+    // Claim clause-split ke paar faila ho ("branded products aur
+    // creams use karte hain") to poori sentence par check karo.
+    for (const kind of kinds) {
+      if (grounded[kind]) continue;
+      const phrase = kindPhrase[kind];
+      if (!claims[kind].test(sentence)) continue;
+      if (negated(sentence, phrase) || hedged(sentence, phrase)) continue;
+      return true;
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  const strippedKinds = new Set<(typeof kinds)[number]>();
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    for (const kind of kinds) {
+      if (!grounded[kind] && claims[kind].test(sentence)) strippedKinds.add(kind);
+    }
+    const good = splitClauses(sentence).filter((c) => {
+      if (clauseUngrounded(c, sentence) || c.length <= 3) return false;
+      // Ungrounded branded/original wala chhota tukda (list ka
+      // "branded products" jaisa fragment) salvage mat karo;
+      // grounded wala clause bacha sakta hai.
+      for (const kind of kinds) {
+        if (grounded[kind]) continue;
+        if (!new RegExp("\\b" + kindPhrase[kind] + "\\b", "iu").test(c)) continue;
+        // Negated/hedged clause honest hai, salvage bachega.
+        if (negated(c, kindPhrase[kind])) continue;
+        if (hedged(sentence, kindPhrase[kind])
+          && /\b(ya nahi|ke baare me|jaankari|jankari|pata nahi|not sure|team)\b/iu.test(c)) continue;
+        if (claims[kind].test(c) || c.split(/\s+/u).length <= 3) return false;
+      }
+      return true;
+    });
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksProduct = /\b(branded|premium brand|top brand)\b/iu.test(customerMessage);
+  const asksParts = /\b(original|genuine|asli)\b[^.?!]{0,20}\b(parts?|spares?)\b|\b(parts?|spares?)\b[^.?!]{0,20}\b(original|genuine|asli)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega|lagte|lagta|karte)\b/iu.test(`${replyText} ${customerMessage}`);
+  const wantProduct = asksProduct || (!asksParts && strippedKinds.has("product"));
+  const wantParts = asksParts || (!asksProduct && strippedKinds.has("parts"));
+  const honest = english
+    ? wantProduct && wantParts
+      ? "For branded products and original parts, the team will check and confirm for you."
+      : wantParts
+        ? "For original parts, the team will check and confirm for you."
+        : "For branded products, the team will check and confirm for you."
+    : wantProduct && wantParts
+      ? "Branded products aur original parts ki jaankari ke liye team check karke confirm karegi."
+      : wantParts
+        ? "Original parts ki jaankari ke liye team check karke confirm karegi."
+        : "Branded products ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if ((asksProduct || asksParts) && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 62: invented hygiene/sanitization claim guard (offline
+// 30 Dec, DRAFT — workspace draft, PC par apply pending; isolated
+// harness me verify hua, repo/PC suite abhi nahi).
+//
+// Problem: facts hygiene par silent hon tab bhi model "tools
+// sanitized/sterilized hain, disposable blade har customer ke
+// liye, fresh towel milta hai, poori hygiene maintain hoti hai"
+// invent kar sakta tha. Customer safai ke bharose aata hai aur
+// wahan ulta mile to trust/health dono ka issue hai.
+//
+// Rule: per-kind grounding — sanitized wali fact disposable blade
+// ko ground nahi karti, fresh-towel wali fact sterilized ko nahi,
+// sterilized wali fact sanitized ko nahi, general "hygiene
+// maintain" wali fact kisi specific claim ko nahi aur specific
+// fact general claim ko nahi. Entry wala hand sanitizer alag kind
+// hai, tools sanitized ko ground nahi karta. Subjective safai
+// ("salon saaf-suthra hai", "jagah bilkul clean hai") is guard ki
+// claim nahi, untouched. Negated ("fresh towel nahi milta",
+// "we don't use disposable blades") aur claim-bound hedged
+// ("hygiene hai ya nahi team confirm karegi") reply untouched;
+// alag booking-confirm clause hedge nahi hai. Customer ne khud
+// hygiene/safai puchha ho aur claim strip ho to honest team-check
+// line, price/service clause bacha rehta hai.
+//
+// Pipeline: pichhle guard (round 59 stripInventedGiftCard, ya
+// 60/61 jo bhi last land ho) ke bahar, correctServicePrices ke
+// andar wrap karo, i.e.
+// correctServicePrices(stripInventedHygiene(
+//   stripInventedGiftCard(...), input.customerMessage, factTexts),
+//   factTexts)
+export function stripInventedHygiene(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  // kindWord: claim/fact pehchanne wala pattern. broadWord:
+  // negation/hedge ke liye thoda bada (sirf "towel nahi milta"
+  // bhi negated hai, chahe fresh na bola ho).
+  const kindWord = {
+    sanitize: "(sanitiz(?:e|ed|es|ing|ation)|sanitis(?:e|ed|es|ing|ation)|disinfect(?:ed|s|ing|ion)?|(?:saaf|clean)\\s+(?:tools?|instruments?|equipment))",
+    sterilize: "(steriliz(?:e|ed|es|ing|ation|er)|sterilis(?:e|ed|es|ing|ation|er)|autoclave[d]?|uv\\s+steriliz\\w*)",
+    sanitizer: "((?:hand\\s+)?sanitizer)",
+    disposable: "(disposable(?:\\s+(?:blade|razor|towel|cape|gloves?))?|single[- ]use(?:\\s+(?:blade|razor))?|(?:naya|fresh|new)\\s+(?:blade|razor)|(?:blade|razor)\\s+(?:har\\s+(?:customer|baar|client)|each|every)|(?:blade|razor)[^.?!]{0,20}\\b(?:change|badla|badalte|badal)\\b|har\\s+(?:customer|client|baar)[^.?!]{0,25}(?:naya|fresh|new)\\s+(?:blade|razor))",
+    towel: "((?:fresh|clean|saaf|naya|new|taaza)\\s+towels?|towels?\\s+(?:fresh|clean|saaf)|har\\s+(?:customer|client)[^.?!]{0,25}towels?|towels?\\s+(?:milta hai|milte hain|diya jata hai|diye jate hain|provided))",
+    general: "(hygien(?:e|ic)|safai\\s+(?:maintain|ka\\s+(?:poora|pura)\\s+dhyan|ke\\s+standards?))",
+  } as const;
+  const broadWord = {
+    sanitize: "(sanitiz\\w*|sanitis\\w*|disinfect\\w*)",
+    sterilize: "(steriliz\\w*|sterilis\\w*|autoclave[d]?)",
+    sanitizer: "(sanitizer)",
+    disposable: "(disposable|single[- ]use|blade|razor)",
+    towel: "(towels?)",
+    general: "(hygien\\w*|safai)",
+  } as const;
+  const kinds = ["sanitize", "sterilize", "sanitizer", "disposable", "towel", "general"] as const;
+  type Kind = (typeof kinds)[number];
+  // Sanitizer noun ke liye assertion chahiye ("sanitizer use
+  // karke aaiye" customer ko instruction hai, claim nahi); baaki
+  // kinds me pattern khud hi claim hai ("sanitized tools",
+  // "fresh towel", "disposable blade" list me bhi claim hai).
+  const claimFor = (kind: Kind) => kind === "sanitizer"
+    ? new RegExp(
+      "\\b" + kindWord[kind] + "\\b[^.?!]{0,30}\\b(hai|hain|milta hai|milti hai|milega|available|rakha hai|rakha hota|diya jata|provided|is available)\\b" +
+      "|\\b(we have|we provide|hamare yahan|yahan|entry par)\\b[^.?!]{0,30}\\b" + kindWord[kind] + "\\b",
+      "iu",
+    )
+    : new RegExp("\\b" + kindWord[kind] + "\\b", "iu");
+  const claims = Object.fromEntries(kinds.map((k) => [k, claimFor(k)])) as Record<Kind, RegExp>;
+  if (!kinds.some((k) => claims[k].test(replyText))) return replyText;
+  const negated = (text: string, kind: Kind): boolean =>
+    new RegExp(
+      "\\b" + broadWord[kind] + "\\b[^.?!,]{0,30}\\b(nahi|nahin|not|never)\\b" +
+      "|\\b(no|not|don't|do not|doesn't|does not|never|nahi|nahin)\\b[^.?!,]{0,25}\\b" + broadWord[kind] + "\\b",
+      "iu",
+    ).test(text);
+  const hedged = (text: string, kind: Kind): boolean =>
+    new RegExp(
+      "\\b" + broadWord[kind] + "\\b[^.?!]{0,40}\\b(hai ya nahi|hota hai ya nahi|milta hai ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check|batayegi|bata degi)\\b" +
+      "|\\bteam\\b[^.?!]{0,40}\\b" + broadWord[kind] + "\\b[^.?!]{0,30}\\b(confirm|check|batayegi|bata degi)\\b" +
+      "|\\b" + broadWord[kind] + "\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi|not sure)\\b" +
+      "|\\b(not sure|don't know|do not know|pata nahi)\\b[^.?!]{0,40}\\b" + broadWord[kind] + "\\b",
+      "iu",
+    ).test(text);
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded: Record<Kind, boolean> = {
+    sanitize: false, sterilize: false, sanitizer: false,
+    disposable: false, towel: false, general: false,
+  };
+  for (const kind of kinds) {
+    for (const clause of factClauses) {
+      if (!claims[kind].test(clause)) continue;
+      if (negated(clause, kind)) continue;
+      // "Apna towel laana hoga" fresh towel provide karna nahi hai.
+      if (kind === "towel" && /\b(apna|own)\b[^.?!]{0,20}\btowels?\b|\btowels?\b[^.?!]{0,20}\b(laana|lana|bring)\b/iu.test(clause)) continue;
+      grounded[kind] = true;
+    }
+  }
+  const splitClauses = (sentence: string): string[] =>
+    sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\band\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+  const sentenceUngrounded = (sentence: string): boolean => {
+    for (const kind of kinds) {
+      if (grounded[kind]) continue;
+      if (!claims[kind].test(sentence)) continue;
+      if (hedged(sentence, kind)) continue;
+      // Clause-level check taaki ek clause ki negation ("fresh
+      // towel nahi milta") dusre clause ke invented claim
+      // ("tools sanitized hain") ko na bacha le.
+      const subs = splitClauses(sentence);
+      const claimSubs = subs.filter((c) => claims[kind].test(c));
+      if (claimSubs.length > 0) {
+        if (claimSubs.some((c) => !negated(c, kind))) return true;
+      } else if (!negated(sentence, kind)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const good = splitClauses(sentence).filter((c) => {
+      if (sentenceUngrounded(c) || c.length <= 3) return false;
+      // Ungrounded hygiene wala clause (ya list ka chhota tukda
+      // jaise sirf "fresh towel") salvage mat karo; grounded,
+      // negated ya hedged wala clause bacha sakta hai.
+      for (const kind of kinds) {
+        if (grounded[kind]) continue;
+        if (!claims[kind].test(c)) continue;
+        if (negated(c, kind) || hedged(c, kind)) continue;
+        return false;
+      }
+      return true;
+    });
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksHygiene = /\b(hygien\w*|sanitiz\w*|sanitis\w*|steriliz\w*|sterilis\w*|disinfect\w*|disposable|blade|razor|towel|safai|saaf|clean)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For hygiene details, the team will check and confirm for you."
+    : "Hygiene ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksHygiene && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 63: invented referral claim guard (offline 30 Dec,
+// DRAFT — workspace draft, PC par apply pending; isolated
+// harness me verify hua, repo/PC suite abhi nahi).
+//
+// Problem: facts referral par silent hon tab bhi model "dost ko
+// refer karo Rs 200 milega, referral bonus hai, dono ko discount
+// milega refer karne par" invent kar sakta tha. Customer dost ko
+// bhejta hai, wahan bonus/discount na mile to jhagda pakka.
+//
+// Rule: per-kind grounding — referral-bonus wali fact refer-
+// discount ko ground nahi karti aur ulta bhi nahi, free-service
+// wali fact bonus ko nahi, sirf "referral program hai" wali fact
+// kisi bonus/discount amount ko nahi. Bina referral context wali
+// discount/loyalty fact ("regulars ko 20% discount, loyalty
+// points milte hain") referral claim ko ground nahi karti.
+// Amount claim ho to wahi amount usi kind ki fact me hona
+// chahiye (fact Rs 100 bonus, claim Rs 200 = strip). Negated
+// ("referral bonus nahi hai") aur claim-bound hedged ("referral
+// bonus hai ya nahi team check karegi") untouched; alag booking-
+// confirm clause hedge nahi. Normal sharing ("dost ko number
+// bhej dijiye") benefit claim nahi, untouched. Customer ne khud
+// referral puchha ho aur claim strip ho to honest team-check
+// line, price/service clause bacha rehta hai.
+//
+// Pipeline: pichhle guard (round 62 stripInventedHygiene, ya jo
+// bhi last land ho) ke bahar, correctServicePrices ke andar
+// wrap karo, i.e.
+// correctServicePrices(stripInventedReferral(
+//   stripInventedHygiene(...), input.customerMessage, factTexts),
+//   factTexts)
+export function stripInventedReferral(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  type Kind = "bonus" | "discount" | "free" | "program";
+  const kinds: Kind[] = ["bonus", "discount", "free", "program"];
+  // Referral context: refer shabd, ya dost/friend ko laane/
+  // bulane/share karne ki baat, ya "dono ko" (refer karne wale
+  // aur dost dono). Sirf sharing ("dost ko number bhej dijiye")
+  // context hai, claim tabhi banta hai jab benefit bhi ho.
+  const REF = "(?:refer\\w*|referral|(?:dost|friend|doston|friends)\\b[^.?!]{0,25}\\b(?:bhej\\w*|share|lao|laaiye|bulao|bulaiye|batao|invite)|invite\\b[^.?!]{0,20}\\b(?:dost|friend)|dono\\s+ko)";
+  const benefitWord: Record<Exclude<Kind, "program">, string> = {
+    bonus: "(?:bonus|cashback|earn\\w*|credit|wallet|points|paisa|paise|fayda|benefit|reward)",
+    discount: "(?:discount|chhoot|\\d+\\s*(?:%|percent)\\s*off|off\\s+(?:milega|milenge|milta))",
+    free: "(?:free|muft)",
+  };
+  const gainVerb = "(?:milega|milenge|milta hai|milte hain|paoge|pao|get|receive|earn\\w*)";
+  const amountRe = /(?:rs\.?|₹|rupees?)\s*(\d[\d,]*)|(\d[\d,]*)\s*(?:(?:rs\.?|rupees?|percent|points?)\b|%|₹)/giu;
+  const amountsIn = (text: string): string[] => {
+    const out: string[] = [];
+    for (const m of text.matchAll(amountRe)) {
+      const raw = (m[1] ?? m[2] ?? "").replace(/,/gu, "");
+      if (!raw) continue;
+      // Service price wala amount ("haircut Rs 299", "Rs 299 ka
+      // haircut") referral amount nahi hai, ginna mat.
+      const before = text.slice(Math.max(0, (m.index ?? 0) - 20), m.index ?? 0);
+      const after = text.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + 20);
+      if (/\b(?:haircut|beard|shave|facial|massage|colou?r|service|price|charge)\s*$/iu.test(before)) continue;
+      if (/^\s*(?:ka|ki|ke)\s+(?:haircut|beard|shave|facial|massage|colou?r|service)\b/iu.test(after)) continue;
+      const unit = /%|percent/iu.test(m[0]) ? "%" : /points?/iu.test(m[0]) ? "pts" : "rs";
+      out.push(`${unit}${Number(raw)}`);
+    }
+    return out;
+  };
+  // Text me kaunsi referral kinds claim ho rahi hain.
+  const kindsIn = (text: string): Kind[] => {
+    if (!new RegExp(`\\b${REF}\\b`, "iu").test(text)) return [];
+    const found: Kind[] = [];
+    for (const kind of ["bonus", "discount", "free"] as const) {
+      if (new RegExp(`\\b${benefitWord[kind]}\\b`, "iu").test(text)) found.push(kind);
+    }
+    // "Rs 200 milega" bina bonus shabd ke bhi bonus claim hai.
+    if (!found.includes("bonus") && amountsIn(text).length > 0 &&
+        new RegExp(`\\b${gainVerb}\\b`, "iu").test(text)) found.push("bonus");
+    // Program claim sirf tab jab koi benefit kind na ho; warna
+    // "referral program me Rs 200 bonus" bonus fact se ground
+    // hoga, program shabd alag se strip nahi karwayega.
+    if (found.length === 0 &&
+        /\breferral\s+(?:program|programme|scheme|offer)\b|\brefer\s*(?:and|&|aur)\s*earn\b/iu.test(text)) {
+      found.push("program");
+    }
+    return found;
+  };
+  if (kindsIn(replyText).length === 0) return replyText;
+  const broadWord: Record<Kind, string> = {
+    bonus: "(?:bonus|cashback|refer\\w*|referral)",
+    discount: "(?:discount|chhoot|off|refer\\w*|referral)",
+    free: "(?:free|muft|refer\\w*|referral)",
+    program: "(?:referral|refer\\w*)",
+  };
+  const negated = (text: string, kind: Kind): boolean =>
+    new RegExp(
+      `\\b${broadWord[kind]}\\b[^.?!,]{0,30}\\b(nahi|nahin|not|never)\\b` +
+      `|\\b(no|not|don't|do not|doesn't|does not|never|nahi|nahin|koi)\\b[^.?!,]{0,25}\\b${broadWord[kind]}\\b`,
+      "iu",
+    ).test(text);
+  const hedged = (text: string, kind: Kind): boolean =>
+    new RegExp(
+      `\\b${broadWord[kind]}\\b[^.?!]{0,40}\\b(hai ya nahi|hota hai ya nahi|milta hai ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check|batayegi|bata degi)\\b` +
+      `|\\bteam\\b[^.?!]{0,40}\\b${broadWord[kind]}\\b[^.?!]{0,30}\\b(confirm|check|batayegi|bata degi)\\b` +
+      `|\\b${broadWord[kind]}\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi|not sure)\\b` +
+      `|\\b(not sure|don't know|do not know|pata nahi)\\b[^.?!]{0,40}\\b${broadWord[kind]}\\b`,
+      "iu",
+    ).test(text);
+  // Facts sentence-level rakho (comma par mat todo): referral
+  // context aur benefit aksar alag comma-clause me hote hain
+  // ("dost ko refer karo, dono ko 20% discount milega").
+  const splitClauses = (sentence: string): string[] =>
+    sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\band\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+  // Amount sirf benefit wale clause se gino, taaki saath wala
+  // price clause ("haircut Rs 299 hai") amount-grounding na tode.
+  const benefitAmounts = (text: string, kind: Kind): string[] => {
+    const relevant = splitClauses(text).filter((c) =>
+      kindsIn(c).includes(kind) ||
+      (kind !== "program" && new RegExp(`\\b${benefitWord[kind]}\\b`, "iu").test(c)) ||
+      (new RegExp(`\\b${gainVerb}\\b`, "iu").test(c) && amountsIn(c).length > 0));
+    return amountsIn(relevant.length > 0 ? relevant.join(" ") : text);
+  };
+  const factUnits = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|;\s*/u).map((t) => t.trim()).filter(Boolean);
+  const groundedKind: Record<Kind, boolean> = { bonus: false, discount: false, free: false, program: false };
+  const groundedAmounts: Record<Kind, Set<string>> = {
+    bonus: new Set(), discount: new Set(), free: new Set(), program: new Set(),
+  };
+  const groundedFreeServices = new Set<string>();
+  const freeServiceOf = (text: string): string | null => {
+    const m = text.match(/\b(?:free|muft)\s+([a-z]+)/iu);
+    return m ? m[1].toLowerCase() : null;
+  };
+  for (const unit of factUnits) {
+    for (const kind of kindsIn(unit)) {
+      if (negated(unit, kind)) continue;
+      groundedKind[kind] = true;
+      for (const amt of benefitAmounts(unit, kind)) groundedAmounts[kind].add(amt);
+      if (kind === "free") {
+        const svc = freeServiceOf(unit);
+        if (svc) groundedFreeServices.add(svc);
+      }
+    }
+  }
+  // Claim grounded hai agar kind fact me hai aur claim ka har
+  // amount usi kind ki fact me hai. Free claim me specific
+  // service ("free haircut") fact ki free service se milni
+  // chahiye, generic "free service" fact sabko ground karti hai.
+  const groundedFor = (kind: Kind, claimText: string): boolean => {
+    if (!groundedKind[kind]) return false;
+    if (kind === "free") {
+      const svc = freeServiceOf(claimText);
+      if (svc && svc !== "service" && groundedFreeServices.size > 0 &&
+          !groundedFreeServices.has(svc) && !groundedFreeServices.has("service")) return false;
+    }
+    return benefitAmounts(claimText, kind).every((amt) => groundedAmounts[kind].has(amt));
+  };
+  const sentenceUngrounded = (sentence: string): boolean => {
+    for (const kind of kindsIn(sentence)) {
+      if (groundedFor(kind, sentence)) continue;
+      if (hedged(sentence, kind)) continue;
+      // Clause-level check taaki ek clause ki negation ("refer
+      // par discount nahi hai") dusre clause ke invented claim
+      // ("referral bonus Rs 200 hai") ko na bacha le. Kind agar
+      // clauses me banti hui hai (refer ek me, benefit dusre me)
+      // to sentence-level negation hi dekho.
+      const subs = splitClauses(sentence).filter((c) => kindsIn(c).includes(kind));
+      if (subs.length > 0) {
+        if (subs.some((c) => !negated(c, kind) && !groundedFor(kind, c))) return true;
+      } else if (!negated(sentence, kind)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  // Invented scheme ka tukda clause: sirf refer CTA, benefit+
+  // milega fragment, ya bare amount. Present-tense standalone
+  // offer clause ("aaj 20% discount hai") tukda nahi hai.
+  const isFragment = (clause: string): boolean =>
+    /\b(refer\w*|referral)\b/iu.test(clause) ||
+    new RegExp(`\\b(?:dost|friend)\\b[^.?!]{0,25}\\b(?:bhej\\w*|share|lao|bulao|invite)\\b`, "iu").test(clause) ||
+    /\bdono\s+ko\b/iu.test(clause) ||
+    new RegExp(`\\b(?:bonus|cashback|discount|chhoot|free|muft)\\b[^.?!]{0,25}\\b(?:milega|milenge|bhi)\\b`, "iu").test(clause) ||
+    new RegExp(`\\b${gainVerb}\\b`, "iu").test(clause) && amountsIn(clause).length > 0 ||
+    /^(?:rs\.?|₹)?\s*[\d,]+\s*(?:rs\.?|%|percent)?\s*(?:ka|ki)?$/iu.test(clause);
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const good = splitClauses(sentence).filter((c) => {
+      if (c.length <= 3) return false;
+      // Negated/hedged clause salvage ho sakta hai ("refer par
+      // discount nahi hai"), chahe usme kind banti na ho.
+      if (kinds.some((k) => negated(c, k) || hedged(c, k)) &&
+          !kindsIn(c).some((k) => !negated(c, k) && !hedged(c, k) && !groundedFor(k, c))) return true;
+      const clauseKinds = kindsIn(c);
+      if (clauseKinds.length === 0) return !isFragment(c);
+      return clauseKinds.every((k) => groundedFor(k, c));
+    });
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksReferral = /\b(refer\w*|referral|bonus|cashback)\b/iu.test(customerMessage) ||
+    (/\b(dost|friend)\b/iu.test(customerMessage) && /\b(discount|free|milega|off)\b/iu.test(customerMessage));
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For referral details, the team will check and confirm for you."
+    : "Referral ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksReferral && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 64: invented support-hours / helpline claim guard
+// (offline 30 Dec, DRAFT — workspace draft, PC par apply pending;
+// isolated harness me verify hua, repo/PC suite abhi nahi).
+//
+// Problem: facts support timing par silent hon tab bhi model
+// "24x7 support hai, kabhi bhi call kar sakte hain, helpline
+// number hai, raat ko bhi team available hai" invent kar sakta
+// tha. Customer raat ko call karke pareshan hota hai aur business
+// ki galti lagti hai.
+//
+// Rule: per-kind grounding — 24x7-support wali fact helpline
+// number ko ground nahi karti, helpline wali fact 24x7 ko nahi,
+// kabhi-bhi-call wali fact raat-team ko nahi. Opening-hours fact
+// ("subah 9 se raat 9 tak khula hai", "24x7 khula hai") support
+// claim ko ground NAHI karti — 24x7 claim ke liye support/team/
+// available/call context chahiye, sirf khula/open kaafi nahi, aur
+// reply me sirf opening-hours wali line ("raat 9 baje tak khula
+// hai") is guard ki claim nahi, untouched. Normal "team jald
+// jawab degi" / "message kar dijiye, team reply karegi" untouched
+// hai. Negated ("24x7 support nahi hai", "helpline number nahi
+// hai") aur claim-bound hedged ("24x7 support hai ya nahi team
+// confirm karegi") reply untouched; alag booking-confirm clause
+// hedge nahi hai. Customer ne khud support/helpline puchha ho aur
+// claim strip ho to honest team-check line, price/hours clause
+// bacha rehta hai.
+//
+// Pipeline: pichhle guard (round 62 stripInventedHygiene, ya
+// 63 jo bhi last land ho) ke bahar, correctServicePrices ke
+// andar wrap karo, i.e.
+// correctServicePrices(stripInventedSupportHours(
+//   stripInventedHygiene(...), input.customerMessage, factTexts),
+//   factTexts)
+export function stripInventedSupportHours(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const t247 = "(?:24\\s*[x\\/]\\s*7|24\\s*ghante|24\\s*hours?|round[- ]the[- ]clock)";
+  const supportCtx = "(?:support|helpline|team|staff|available|call|contact|service|customer care)";
+  const anytimeWord = "(?:kabhi bhi|kisi bhi\\s+(?:time|samay|waqt)|any\\s?time|din ho ya raat|din[- ]raat)";
+  const callCtx = "(?:call|phone|message|contact|sampark|whatsapp)";
+  const nightWord = "(?:raat ko bhi|raat me bhi|raat bhar|late night|midnight|aadhi raat|at night|overnight)";
+  const kindWord = {
+    support24: `(${t247}[^.?!]{0,30}\\b${supportCtx}\\b|\\b${supportCtx}\\b[^.?!]{0,30}${t247})`,
+    anytimeCall: `(\\b${anytimeWord}\\b[^.?!]{0,40}\\b${callCtx}\\b|\\b${callCtx}\\b[^.?!]{0,40}\\b${anytimeWord}\\b)`,
+    helpline: "(helpline|customer care|support\\s+(?:number|line|desk))",
+    nightTeam: `(\\b${nightWord}\\b[^.?!]{0,35}\\b(?:team|support|staff|jawab|reply)\\b|\\b(?:team|support|staff)\\b[^.?!]{0,35}\\b${nightWord}\\b|raat bhar[^.?!]{0,25}\\b(?:available|hain|hai)\\b)`,
+  } as const;
+  const broadWord = {
+    support24: `(${t247})`,
+    anytimeCall: `(${anytimeWord})`,
+    helpline: "(helpline|customer care|support\\s+(?:number|line|desk))",
+    nightTeam: `(${nightWord}|raat|night)`,
+  } as const;
+  const kinds = ["support24", "anytimeCall", "helpline", "nightTeam"] as const;
+  type Kind = (typeof kinds)[number];
+  const claims = Object.fromEntries(
+    kinds.map((k) => [k, new RegExp(kindWord[k], "iu")]),
+  ) as Record<Kind, RegExp>;
+  if (!kinds.some((k) => claims[k].test(replyText))) return replyText;
+  const negated = (text: string, kind: Kind): boolean =>
+    new RegExp(
+      broadWord[kind] + "[^.?!,]{0,35}\\b(nahi|nahin|not|never)\\b" +
+      "|\\b(no|not|don't|do not|doesn't|does not|never|nahi|nahin)\\b[^.?!,]{0,30}" + broadWord[kind],
+      "iu",
+    ).test(text);
+  const hedged = (text: string, kind: Kind): boolean =>
+    new RegExp(
+      broadWord[kind] + "[^.?!]{0,45}\\b(hai ya nahi|hota hai ya nahi|available hai ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check|batayegi|bata degi)\\b" +
+      "|\\bteam\\b[^.?!]{0,45}" + broadWord[kind] + "[^.?!]{0,30}\\b(confirm|check|batayegi|bata degi)\\b" +
+      "|" + broadWord[kind] + "[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi|not sure)\\b" +
+      "|\\b(not sure|don't know|do not know|pata nahi)\\b[^.?!]{0,45}" + broadWord[kind],
+      "iu",
+    ).test(text);
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded: Record<Kind, boolean> = {
+    support24: false, anytimeCall: false, helpline: false, nightTeam: false,
+  };
+  for (const kind of kinds) {
+    for (const clause of factClauses) {
+      if (!claims[kind].test(clause)) continue;
+      if (negated(clause, kind)) continue;
+      grounded[kind] = true;
+    }
+  }
+  const splitClauses = (sentence: string): string[] =>
+    sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\band\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+  const sentenceUngrounded = (sentence: string): boolean => {
+    for (const kind of kinds) {
+      if (grounded[kind]) continue;
+      if (!claims[kind].test(sentence)) continue;
+      if (hedged(sentence, kind)) continue;
+      // Clause-level check taaki ek clause ki negation ("24x7
+      // support nahi hai") dusre clause ke invented claim
+      // ("helpline number hai") ko na bacha le.
+      const subs = splitClauses(sentence);
+      const claimSubs = subs.filter((c) => claims[kind].test(c));
+      if (claimSubs.length > 0) {
+        if (claimSubs.some((c) => !negated(c, kind))) return true;
+      } else if (!negated(sentence, kind)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const good = splitClauses(sentence).filter((c) => {
+      if (sentenceUngrounded(c) || c.length <= 3) return false;
+      for (const kind of kinds) {
+        if (grounded[kind]) continue;
+        if (!claims[kind].test(c)) continue;
+        if (negated(c, kind) || hedged(c, kind)) continue;
+        return false;
+      }
+      return true;
+    });
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksSupport = /\b(24\s*[x\/]\s*7|helpline|customer care|support|kabhi bhi|any\s?time|raat|night|call kar sakte|call kar sakta)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For support timing details, the team will check and confirm for you."
+    : "Support timing ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksSupport && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 65: invented refreshment claim guard (offline 30 Dec,
+// DRAFT — workspace draft, PC par apply pending; isolated
+// harness me verify hua, repo/PC suite abhi nahi).
+//
+// Problem: facts refreshment par silent hon tab bhi model
+// "chai/coffee milegi, snacks milte hain, paani ki bottle milti
+// hai, refreshment available hai" invent kar sakta tha.
+// Customer usi bharose aata hai aur wahan kuch na mile to
+// chhota claim bhi trust todta hai.
+//
+// Rule: per-kind grounding — chai wali fact snacks ko ground
+// nahi karti, paani wali fact coffee ko nahi, general
+// "refreshment available" wali fact kisi specific chai/coffee
+// ko nahi aur specific fact general claim ko nahi. Chai=tea ek
+// kind hai, paani=water ek kind. Sirf mention claim nahi hai:
+// assertion chahiye (milegi/milta hai/available/served/free/
+// complimentary...). Cafe/menu service mention ("coffee Rs 99
+// hai", "Rs 99 me coffee hai") price ke saath hai, is guard ki
+// claim nahi, untouched — price invented ho to wo price guard
+// ka kaam hai. Negated ("chai nahi milti", "we don't serve
+// coffee") aur claim-bound hedged ("chai milti hai ya nahi team
+// confirm karegi") reply untouched; alag booking-confirm clause
+// hedge nahi hai. Customer ne khud refreshment puchha ho aur
+// claim strip ho to honest team-check line, price/service
+// clause bacha rehta hai. Fact me "apni paani ki bottle laana
+// hoga" ya "paas me chai ki dukaan hai" grounding nahi hai.
+//
+// Pipeline: pichhle guard (round 62 stripInventedHygiene, ya
+// 63/64 jo bhi last land ho) ke bahar, correctServicePrices ke
+// andar wrap karo, i.e.
+// correctServicePrices(stripInventedRefreshment(
+//   stripInventedHygiene(...), input.customerMessage, factTexts),
+//   factTexts)
+export function stripInventedRefreshment(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const kindWord = {
+    chai: "(chai|tea)",
+    coffee: "(coffee|cappuccino|latte|espresso)",
+    snacks: "(snacks?|biscuits?|namkeen|cookies?)",
+    paani: "(paani|pani|water)",
+    general: "(refreshments?|welcome\\s+drink|jalpaan|khana[- ]peena)",
+  } as const;
+  const kinds = ["chai", "coffee", "snacks", "paani", "general"] as const;
+  type Kind = (typeof kinds)[number];
+  const assertion =
+    "(milta hai|milti hai|milte hain|milega|milegi|milenge|mil jayega|mil jayegi|available|serve[ds]?|serving|provided|provide[ds]?|diya jata hai|di jati hai|diye jate hain|free|complimentary|rakha hai|rakhi hai|rakhe hain|hota hai|hoti hai|hai|hain|is|are)";
+  // Claim = kind ke paas availability assertion, ya
+  // "hamare yahan / we serve / complimentary" ke baad kind.
+  // Sirf "chai" shabd (list fragment, sawal ka dohraav) claim
+  // nahi hai.
+  const claimFor = (kind: Kind) => new RegExp(
+    "\\b" + kindWord[kind] + "\\b[^.?!]{0,30}\\b" + assertion + "\\b" +
+    "|\\b(we serve|we provide|hamare yahan|yahan|salon me|shop par|complimentary|free)\\b[^.?!]{0,30}\\b" + kindWord[kind] + "\\b",
+    "iu",
+  );
+  const claims = Object.fromEntries(kinds.map((k) => [k, claimFor(k)])) as Record<Kind, RegExp>;
+  const mentions = Object.fromEntries(
+    kinds.map((k) => [k, new RegExp("\\b" + kindWord[k] + "\\b", "iu")]),
+  ) as Record<Kind, RegExp>;
+  if (!kinds.some((k) => claims[k].test(replyText))) return replyText;
+  // Menu/price clause: kind ke bilkul paas price ho to ye cafe
+  // service mention hai ("coffee Rs 99 hai"), refreshment claim
+  // nahi. Door wala price ("chai free milegi, haircut Rs 299")
+  // alag clause me hota hai, exemption nahi deta.
+  const price = "(?:rs\\.?|₹|inr)\\s*\\d[\\d,]*";
+  const isMenuClause = (clause: string, kind: Kind): boolean =>
+    new RegExp(
+      "\\b" + kindWord[kind] + "\\b[^,.?!]{0,15}" + price +
+      "|" + price + "[^,.?!]{0,15}\\b" + kindWord[kind] + "\\b",
+      "iu",
+    ).test(clause);
+  const negated = (text: string, kind: Kind): boolean =>
+    new RegExp(
+      "\\b" + kindWord[kind] + "\\b[^.?!,]{0,30}\\b(nahi|nahin|not|never)\\b" +
+      "|\\b(no|not|don't|do not|doesn't|does not|never|nahi|nahin)\\b[^.?!,]{0,25}\\b" + kindWord[kind] + "\\b",
+      "iu",
+    ).test(text);
+  const hedged = (text: string, kind: Kind): boolean =>
+    new RegExp(
+      "\\b" + kindWord[kind] + "\\b[^.?!]{0,40}\\b(hai ya nahi|milti hai ya nahi|milta hai ya nahi|milegi ya nahi|milega ya nahi|ke baare me|ki jaankari nahi|ki jankari nahi)\\b[^.?!]{0,40}\\b(team|confirm|check|batayegi|bata degi)\\b" +
+      "|\\bteam\\b[^.?!]{0,40}\\b" + kindWord[kind] + "\\b[^.?!]{0,30}\\b(confirm|check|batayegi|bata degi)\\b" +
+      "|\\b" + kindWord[kind] + "\\b[^.?!]{0,30}\\b(jaankari nahi|jankari nahi|pata nahi|not sure)\\b" +
+      "|\\b(not sure|don't know|do not know|pata nahi)\\b[^.?!]{0,40}\\b" + kindWord[kind] + "\\b",
+      "iu",
+    ).test(text);
+  // Fact grounding: business knowledge me kind ka mention hi
+  // grounding hai ("Coffee Rs 99", "Refreshments: chai, snacks"
+  // list bhi), lekin negated fact, "apni bottle laana hoga" aur
+  // "paas/bahar chai ki dukaan" grounding nahi hai.
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded: Record<Kind, boolean> = {
+    chai: false, coffee: false, snacks: false, paani: false, general: false,
+  };
+  for (const kind of kinds) {
+    for (const clause of factClauses) {
+      if (!mentions[kind].test(clause)) continue;
+      if (negated(clause, kind)) continue;
+      if (/\b(apna|apni|own)\b[^.?!]{0,25}\b(laana|lana|bring|bottle)\b|\b(laana|lana|bring)\b[^.?!]{0,25}\b(bottle|paani|pani|water)\b/iu.test(clause)) continue;
+      if (/\b(bahar|paas|nearby|outside)\b[^.?!]{0,30}\b(dukaan|shop|cafe|stall)\b/iu.test(clause)) continue;
+      grounded[kind] = true;
+    }
+  }
+  const splitClauses = (sentence: string): string[] =>
+    sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\band\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+  const sentenceUngrounded = (sentence: string): boolean => {
+    for (const kind of kinds) {
+      if (grounded[kind]) continue;
+      if (!claims[kind].test(sentence)) continue;
+      if (hedged(sentence, kind)) continue;
+      // Clause-level check taaki ek clause ki negation/menu
+      // price ("coffee Rs 99 hai") dusre clause ke invented
+      // claim ("chai milegi") ko na bacha le, aur menu clause
+      // khud claim na bane.
+      const subs = splitClauses(sentence);
+      const claimSubs = subs.filter((c) => claims[kind].test(c));
+      if (claimSubs.length > 0) {
+        if (claimSubs.some((c) => !negated(c, kind) && !isMenuClause(c, kind))) return true;
+      } else {
+        // Claim list me faila hai ("chai, coffee aur snacks
+        // milte hain"); kind wale saare tukde menu/negated hon
+        // to claim nahi hai ("chai Rs 99, coffee Rs 120 hai").
+        const mentionSubs = subs.filter((c) => mentions[kind].test(c));
+        if (mentionSubs.length === 0) {
+          if (!negated(sentence, kind)) return true;
+        } else if (mentionSubs.some((c) => !negated(c, kind) && !isMenuClause(c, kind))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const good = splitClauses(sentence).filter((c) => {
+      if (sentenceUngrounded(c) || c.length <= 3) return false;
+      // Ungrounded refreshment wala clause (ya list ka chhota
+      // tukda jaise sirf "chai") salvage mat karo; grounded,
+      // negated, hedged ya menu-price wala clause bacha sakta hai.
+      for (const kind of kinds) {
+        if (grounded[kind]) continue;
+        if (!mentions[kind].test(c)) continue;
+        if (negated(c, kind) || hedged(c, kind) || isMenuClause(c, kind)) continue;
+        return false;
+      }
+      return true;
+    });
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksRefreshment = /\b(chai|tea|coffee|cappuccino|latte|snacks?|biscuits?|namkeen|paani|pani|water|refreshments?|peene|khane)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For refreshment details, the team will check and confirm for you."
+    : "Refreshment ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksRefreshment && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
 export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.parse>, input: AIOrchestratorInput, allowedSourceIds: Set<string>, factTexts: string[] = []) {
   const sourceChunkIds = response.sourceChunkIds.filter((id) => allowedSourceIds.has(id)).slice(0, 8);
   const asksPolicyQuestion = (/\?/.test(input.customerMessage) && /\b(charge|kaise|policy|lagega|refund|hoga kya|kar sakte|possible|milega|wapas|kya hoga|cancel)\b/iu.test(input.customerMessage)) || /\b(cancel|refund|reschedule)\b[^.?!]{0,25}\bpolicy\b|\bpolicy\b[^.?!]{0,25}\b(cancel|refund|reschedule)\b/iu.test(input.customerMessage);
@@ -2656,7 +5633,7 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
   const modelEmpatheticPolicy = /(sorry|maaf|khed)/iu.test(response.replyText) && /(wapas|badal|exchange|warranty|estimate|approval|charge|refund|din ke andar|ghante pehle)/iu.test(response.replyText);
   const baseModelReply = estimateAsk && guaranteeRefusalPattern.test(response.replyText)
     ? estimateReply
-    : correctServicePrices(stripInventedDeliveryTime(stripInventedTaxClaim(stripInventedPaymentMethod(stripInventedDiscount(stripInventedAgeThreshold(stripInventedWarranty(stripInventedUrgency(stripInventedCredentials(stripInventedSocialProof(stripInventedFreebie(stripInventedResultGuarantee(stripInventedAccompaniment(appendGstInvoiceLine(appendAgeLimitLine(appendStaffPreferenceLine(appendDocumentsLine(appendTrialLine(appendEmiLine(appendMinimumOrderLine(appendWarrantyLine(appendRefundExchangeLine(appendHomeServiceLine(appendDurationLine(appendWalkInLine(appendParkingLine(appendAddressLine(appendOpeningHoursLine(appendVariantPricesLine(appendKeepBookingAckLine(appendBudgetOptionLine(appendClarifyOptionsLine(appendPersonalNumberRefusalLine(appendReschedulePolicyLine(appendPromptRefusalLine(appendPaymentMethodLine(appendDiscountCapLine(appendRequestNoteLine(appendCancelPolicyLine(appendQuantityTotal(appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(verifyAdvanceBase(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(stripCitationIds(response.replyText), input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), factTexts);
+    : correctServicePrices(stripInventedRefreshment(stripInventedSupportHours(stripInventedReferral(stripInventedHygiene(stripInventedBrandClaim(stripInventedPriceMatch(stripInventedGiftCard(stripInventedOnlineConsult(stripInventedAudience(stripInventedStaffClaim(stripInventedPickupDrop(stripInventedInsurance(stripInventedMembership(stripInventedAmenity(stripInventedBranch(stripInventedChannel(stripInventedCancelReschedule(stripInventedEmi(stripInventedRefundExchange(stripInventedDeliveryTime(stripInventedTaxClaim(stripInventedPaymentMethod(stripInventedDiscount(stripInventedAgeThreshold(stripInventedWarranty(stripInventedUrgency(stripInventedCredentials(stripInventedSocialProof(stripInventedFreebie(stripInventedResultGuarantee(stripInventedAccompaniment(appendGstInvoiceLine(appendAgeLimitLine(appendStaffPreferenceLine(appendDocumentsLine(appendTrialLine(appendEmiLine(appendMinimumOrderLine(appendWarrantyLine(appendRefundExchangeLine(appendHomeServiceLine(appendDurationLine(appendWalkInLine(appendParkingLine(appendAddressLine(appendOpeningHoursLine(appendVariantPricesLine(appendKeepBookingAckLine(appendBudgetOptionLine(appendClarifyOptionsLine(appendPersonalNumberRefusalLine(appendReschedulePolicyLine(appendPromptRefusalLine(appendPaymentMethodLine(appendDiscountCapLine(appendRequestNoteLine(appendCancelPolicyLine(appendQuantityTotal(appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(verifyAdvanceBase(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(stripCitationIds(response.replyText), input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), factTexts);
   // Payment rescue: models sometimes claim "payment ki jankari nahi hai" even
   // when the facts state the payment methods. Answer with the fact sentence.
   const paymentAsk = /\b(payment|upi|paytm|gpay|phonepe|card se|cash)\b/iu.test(input.customerMessage);
