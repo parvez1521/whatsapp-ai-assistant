@@ -421,6 +421,31 @@ export function stripInventedNoDiscount(replyText: string, factTexts: string[], 
 }
 
 /**
+ * Advance percent resolution (29 Dec round 41, T012 retest): reply me
+ * pehle "10% discount" aane par purana code usi 10 ko advance percent
+ * maan leta tha (expected Rs 98), isliye galat advance Rs 539.50 kabhi
+ * pakda hi nahi gaya. Order: customer ka explicit percent, customer ka
+ * aadha/half (=50), advance ke paas wala percent, discount se na juda
+ * percent, phir reply ka aadha/half. Discount percent kabhi advance
+ * percent nahi banta.
+ */
+export function advancePercent(replyText: string, customerMessage: string): number {
+  const pct = /(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/iu;
+  const customerPct = customerMessage.match(pct);
+  if (customerPct) return Number(customerPct[1]);
+  if (/(aadha|half)/iu.test(customerMessage)) return 50;
+  const near = replyText.match(/(?:advance|aadha|half)[^.?!]{0,30}?(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/iu)
+    ?? replyText.match(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)[^.?!]{0,20}?(?:advance|aadha|half)/iu);
+  if (near) return Number(near[1]);
+  for (const m of replyText.matchAll(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/giu)) {
+    const around = replyText.slice(Math.max(0, (m.index ?? 0) - 30), (m.index ?? 0) + m[0].length + 30);
+    if (!/(discount|chhoot|off\b)/iu.test(around)) return Number(m[1]);
+  }
+  if (/(aadha|half)/iu.test(replyText)) return 50;
+  return 0;
+}
+
+/**
  * Advance amount rescue: customer asks "advance aadha kitna dena hoga?" and
  * the model replies only "50 percent advance lagta hai" with no amount.
  * When the most recent assistant message states exactly one total and no
@@ -434,10 +459,15 @@ export function appendAdvanceAmount(replyText: string, customerMessage: string, 
   const advanceAmountStated = /advance[^.?!]{0,40}Rs\.?\s*[\d,]+/iu.test(replyText)
     || [...replyText.matchAll(/Rs\.?\s*[\d,]+[^.?!]{0,20}advance/giu)]
       .some((m) => !/\btotal\b[^.?!]{0,15}$/iu.test(replyText.slice(Math.max(0, (m.index ?? 0) - 24), m.index ?? 0)));
-  if (advanceAmountStated) return replyText;
-  const pctMatch = replyText.match(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/iu)
-    ?? customerMessage.match(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/iu);
-  const percent = pctMatch ? Number(pctMatch[1]) : /(aadha|half)/iu.test(customerMessage) ? 50 : 0;
+  // Round 41: plain amount bhi stated hai ("Aadha abhi 490 dena hoga")
+  // — duplicate note mat jodo. Total/base number (total ke turant baad)
+  // stated advance nahi hai.
+  const plainStated = [
+    ...replyText.matchAll(/(?:advance|aadha|half|abhi)[^.?!\d]{0,20}?(?<![\d,])(\d[\d,]*(?:\.\d+)?)\s*(?:dena|de dijiye|de do|pay|bhej)/giu),
+    ...replyText.matchAll(/(?<![\d,])(\d[\d,]*(?:\.\d+)?)\s*(?:advance|aadha|half)\b/giu),
+  ].some((m) => Number(m[1].replace(/,/g, "")) >= 100);
+  if (advanceAmountStated || plainStated) return replyText;
+  const percent = advancePercent(replyText, customerMessage);
   if (!(percent > 0 && percent < 100)) return replyText;
   // Sources in order: the current reply itself (model states the total and
   // the percent but no advance amount), then recent assistant messages.
@@ -509,9 +539,7 @@ export function verifyAdvanceBase(replyText: string, customerMessage: string, re
   const history = recentMessages.filter((m) => m.role === "assistant").map((m) => m.content);
   const allText = [replyText, ...history].join("\n");
   if (/(discount confirm ho gaya|discount confirmed|confirmed discount|discount pakka ho gaya)/iu.test(allText)) return replyText;
-  const pctMatch = replyText.match(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/iu)
-    ?? customerMessage.match(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/iu);
-  const percent = pctMatch ? Number(pctMatch[1]) : /(aadha|half)/iu.test(customerMessage) ? 50 : 0;
+  const percent = advancePercent(replyText, customerMessage);
   if (!(percent > 0 && percent < 100)) return replyText;
   // Last pre-discount items total from history (latest first), then reply.
   // "discounted items total Rs 4955" is the discounted base, never this.
@@ -550,8 +578,19 @@ export function verifyAdvanceBase(replyText: string, customerMessage: string, re
       .filter((m) => Number(m[1].replace(/,/g, "")) >= 100),
   ].map((m) => Number(m[1].replace(/,/g, ""))).filter((v) => v > 0);
   const replyAmounts = [...replyText.matchAll(/(?:Rs\.?|₹)\s*([\d,]+(?:\.\d+)?)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
+  // Round 41 (T012 retest): galat advance plain number me bhi aata hai
+  // bina Rs ke aur bina "advance" shabd ke — "Aadha abhi 539.50 dena
+  // hoga", "Abhi 539.50 de dijiye, baaki baad me". Advance-context
+  // sentence (advance/aadha/half/baaki/abhi-dena) ke plain >=100 number
+  // bhi candidate hain; provable check hi tay karta hai ki wo galat
+  // base ka percent hai, isliye total/base number galti se nahi pakde
+  // jaate. Percent/saal/ghante wale number money nahi hain.
+  const plainCandidates = (replyText.match(/[^.?!]*(?:\.\d[^.?!]*)*[.?!]*\s*/gu) ?? [])
+    .filter((sentence) => /(advance|aadha|half|baaki|abhi[^.?!]{0,25}(dena|de dijiye|de do|pay)|dena hoga|de dijiye)/iu.test(sentence))
+    .flatMap((sentence) => [...sentence.matchAll(/(?<![\d,])(\d[\d,]*(?:\.\d+)?)(?!\s*(?:%|percent|pratishat|saal|years?|ghante|hours?|minute|baje|log|baar)\b)/giu)]
+      .map((m) => Number(m[1].replace(/,/g, ""))).filter((v) => v >= 100));
   const pick = (list: number[]) => list.find(provable) ?? list.find((v) => Math.abs(v - expected) <= 1) ?? 0;
-  const stated = [...adjacent, ...replyAmounts].find(provable) ?? pick(adjacent) ?? pick(replyAmounts);
+  const stated = [...adjacent, ...replyAmounts, ...plainCandidates].find(provable) ?? pick(adjacent) ?? pick(replyAmounts);
   if (!(stated > 0) || Math.abs(stated - expected) <= 1) return replyText;
   const wrongBases = [...new Set(amounts.filter((base) => base !== itemsTotal && base > stated && Math.abs(base * percent / 100 - stated) <= 1))];
   if (!wrongBases.length) return replyText;
@@ -599,11 +638,17 @@ export function verifyAdvanceBase(replyText: string, customerMessage: string, re
   };
   const sentences = replyText.match(/[^.?!]*(?:\.\d[^.?!]*)*[.?!]*\s*/gu)?.filter(Boolean) ?? [replyText];
   const corrected = sentences.map((sentence) => {
-    const advanceSentence = /(advance|aadha|half)/iu.test(sentence)
-      || (/(=)/u.test(sentence) && /(%|percent|pratishat)/iu.test(sentence));
+    // Round 41: plain galat amount "abhi dena/baaki" wale sentence me bhi
+    // badlo; discounted base ko items total se sirf equation/advance
+    // sentence me badlo, discount wale sentence me nahi.
+    const advanceSentence = /(advance|aadha|half|baaki|dena|de dijiye|abhi)/iu.test(sentence)
+      || /(%|percent|pratishat)/iu.test(sentence);
+    const equationSentence = /(advance|aadha|half)/iu.test(sentence)
+      || (/(=)/u.test(sentence) && /(%|percent|pratishat)/iu.test(sentence))
+      || new RegExp(`(?:ka|of)\\s*${percent}\\s*(?:%|percent|pratishat)`, "iu").test(sentence);
     const hasWrongValue = wrongValues.some((value) => new RegExp(`(?<![\\d,])(?:(?:Rs\\.?|₹)\\s*)?${numberPattern(value)}(?![\\d%]|\\.\\d)`, "iu").test(sentence));
     let out = sentence;
-    if (hasWrongValue && /(%|percent|pratishat)/iu.test(sentence)) {
+    if (hasWrongValue && equationSentence && /(%|percent|pratishat)/iu.test(sentence)) {
       for (const base of wrongBases) out = replaceValue(out, base, itemsTotal, true);
     }
     for (const value of wrongValues) out = replaceValue(out, value, expected, advanceSentence);
@@ -1292,13 +1337,13 @@ export function appendDurationLine(replyText: string, customerMessage: string, f
   // Reply already stating a numeric time answered the ask.
   if (/\d+\s*(-|to|se)?\s*\d*\s*(minute|min|ghante|ghanta|hour|hrs?|din|days?)\b/iu.test(replyText)) return replyText;
   const asksWaiting = /(waiting|wait|intezaar)/iu.test(customerMessage);
-  const asksDelivery = /(delivery|deliver|pahuncha|pahunchne|ghar tak)/iu.test(customerMessage);
+  const asksDelivery = /(delivery|deliver\w*|pahuncha|pahunchne|ghar tak)/iu.test(customerMessage);
   const sentences = factTexts.join(" ").split(/(?<=[.\u0964])\s+/u).map((t) => t.trim()).filter(Boolean);
   const durationSentence = (t: string) => t.length <= 220
     && /\d+\s*(-|to|se)?\s*\d*\s*(minute|min|ghante|ghanta|hour|hrs?)\b/iu.test(t)
     && /(lagta|lagti|lagega|lagegi|duration|time|session|waiting|wait|intezaar|delivery|me hota|me hoti)/iu.test(t);
   const isWaiting = (t: string) => /(waiting|wait|intezaar)/iu.test(t);
-  const isDelivery = (t: string) => /(delivery|deliver|pahuncha)/iu.test(t);
+  const isDelivery = (t: string) => /(delivery|deliver\w*|pahuncha)/iu.test(t);
   const candidates = sentences.filter((t) => durationSentence(t)
     && (asksWaiting ? isWaiting(t) : !isWaiting(t))
     && (asksDelivery ? isDelivery(t) : !isDelivery(t)));
@@ -2038,6 +2083,140 @@ export function stripInventedUrgency(replyText: string, customerMessage: string,
 }
 
 /**
+ * Invented warranty strip (29 Dec round 39, DRAFT — workspace draft,
+ * PC par apply pc38 rebuild ke baad; isolated harness me verify).
+ *
+ * Problem: appendWarrantyLine (round 22) sirf generic reply ko fact
+ * line se rescue karta hai. Facts me warranty ka zikr hi na ho tab
+ * bhi model aksar pakki warranty claim jod deta hai — "1 saal ki
+ * warranty milegi / 6 mahine guarantee hai / lifetime warranty ke
+ * saath aata hai". Customer usi bharose kharidta hai, baad me
+ * warranty na mile to business par bharosa tootta hai.
+ *
+ * Rule: facts me warranty/guarantee ka zikr ho to reply untouched
+ * (conservative — sahi term appendWarrantyLine/facts se aata hai).
+ * Facts silent hon to invented warranty clause/sentence strip,
+ * price/baaki answer rehta hai. Hedged sahi jawab ("warranty hai
+ * ya nahi team confirm karegi", "result ki guarantee nahi de
+ * sakte" — round 33 ka area) untouched. Customer ne khud warranty
+ * puchhi ho to invented claim ki jagah honest team-check line.
+ *
+ * Pipeline: correctServicePrices (round 38) ke andar / urgency
+ * (round 37) ke bahar wrap karo, i.e.
+ * correctServicePrices(stripInventedWarranty(stripInventedUrgency(...),
+ * input.customerMessage, factTexts), factTexts)
+ */
+export function stripInventedWarranty(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const invented = new RegExp(
+    "(" +
+    "\\b\\d{1,3}\\s*(saal|mahine|mahina|year|years|month|months|din|days?)\\b[^.?!]{0,25}\\b(warranty|guarantee)\\b|" +
+    "\\b(warranty|guarantee)\\b[^.?!]{0,25}\\b\\d{1,3}\\s*(saal|mahine|mahina|year|years|month|months|din|days?)\\b|" +
+    "\\b(lifetime|life ?time|zindagi bhar)\\b[^.?!]{0,20}\\b(warranty|guarantee)\\b|" +
+    "\\b(warranty|guarantee)\\b[^.?!]{0,20}\\b(milegi|milega|milti hai|milta hai|included hai|shamil hai|ke saath aata|ke saath aati)\\b|" +
+    "\\b(ek|do|teen|chaar|paanch|one|two|three|five)\\s+(saal|mahine|year|years|month|months)\\b[^.?!]{0,25}\\b(warranty|guarantee)\\b" +
+    ")",
+    "iu",
+  );
+  const hedged = /(warranty|guarantee).{0,40}(nahi|nahin|not sure|pakki jaankari nahi|confirm karegi|confirm karega|check karke|nahi de sakte|nahi de sakta|cannot)|jaankari nahi hai|pata nahi/iu;
+  if (!invented.test(replyText)) return replyText;
+  const facts = factTexts.join(" ");
+  if (/\b(warranty|guarantee)\b/iu.test(facts)) return replyText;
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (hedged.test(sentence) || !invented.test(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksWarranty = /\b(warranty|guarantee)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|saal|mahine|milegi|milega|chahiye|kitne|kitni|aap|kaise)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "The team will check and confirm the warranty details for you."
+    : "Warranty ki sahi jaankari team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksWarranty && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+/**
+ * Invented age-threshold strip (29 Dec round 40, DRAFT — workspace
+ * draft, PC par apply pc39 rebuild ke baad; isolated harness me
+ * verify).
+ *
+ * Problem: 29 Dec 16:16 retest me age reply me model ne "bachcha
+ * 5 saal se bada hai" invented threshold jod diya, jabki facts me
+ * 5 saal ka koi rule nahi tha. Customer usi hisaab se booking
+ * rok/kar deta hai, baad me counter par mana ho to bharosa tootta
+ * hai. appendAgeLimitLine (round 28) sirf fact line rescue karta
+ * hai, invented threshold strip nahi karta.
+ *
+ * Rule: reply me age threshold claim (N saal se bada/chhota/kam/
+ * zyada/upar/neeche, above/below/under/over N years, N+ age,
+ * minimum age N) ho aur wahi number facts me age context me na ho
+ * to clause/sentence strip, baaki answer rehta hai. Facts me wahi
+ * number age ke saath ho (jaise "kids haircut 12 saal se kam") to
+ * untouched. Hedged jawab untouched. Customer ne khud age puchhi
+ * ho to invented claim ki jagah honest team-check line.
+ *
+ * Pipeline: correctServicePrices ke andar, stripInventedWarranty
+ * ke bahar wrap karo, i.e.
+ * correctServicePrices(stripInventedAgeThreshold(
+ *   stripInventedWarranty(...), input.customerMessage, factTexts),
+ *   factTexts)
+ */
+export function stripInventedAgeThreshold(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const threshold = new RegExp(
+    "(" +
+    "\\b(\\d{1,2})\\s*(saal|years?|yrs?)\\b[^.?!]{0,15}\\b(se\\s+)?(bada|badi|bade|chhota|chhoti|chhote|kam|zyada|upar|neeche|niche)\\b|" +
+    "\\b(above|below|under|over|older than|younger than)\\s+(\\d{1,2})\\s*(years?|yrs?)?\\b|" +
+    "\\b(\\d{1,2})\\s*\\+\\s*(age|saal|years?)?\\b[^.?!]{0,15}\\b(ke liye|only|allowed|chalega|chalegi)\\b|" +
+    "\\b(minimum|min\\.?|kam se kam)\\s*(age|umar|umr)?\\s*(\\d{1,2})\\s*(saal|years?)?\\b" +
+    ")",
+    "iu",
+  );
+  const hedged = /(umar|age|saal).{0,40}(pakki jaankari nahi|jaankari nahi|confirm karegi|confirm karega|check karke|pata nahi)|jaankari nahi hai/iu;
+  if (!threshold.test(replyText)) return replyText;
+  const facts = factTexts.join(" ");
+  const factAges = new Set<string>();
+  for (const m of facts.matchAll(/\b(\d{1,2})\s*(saal|years?|yrs?)\b[^.?!]{0,20}\b(se\s+)?(kam|bada|badi|bade|chhota|chhoti|chhote|zyada|upar|neeche|niche)\b|\b(kids?|bachch\w*|child\w*|umar|age)\b[^.?!]{0,30}\b(\d{1,2})\s*(saal|years?|yrs?)\b/giu)) factAges.add(m[1] ?? m[6]);
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    const m = sentence.match(threshold);
+    if (!m || hedged.test(sentence)) { kept.push(sentence); continue; }
+    const num = m[2] ?? m[6] ?? m[8] ?? m[12];
+    if (num && factAges.has(num)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const good = clauses.map((c) => {
+      const cm = c.match(threshold);
+      if (!cm) return c;
+      const cn = cm[2] ?? cm[6] ?? cm[8] ?? cm[12];
+      if (cn && factAges.has(cn)) return c;
+      if (/Rs\s*\d/iu.test(c)) return c.replace(threshold, "").replace(/\s{2,}/gu, " ").trim();
+      return "";
+    }).filter((c) => c.length > 8);
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksAge = /\b(umar|age|saal|bachcha|bachche|baccha|kids?|child|children)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|saal|milegi|milega|chahiye|kitne|kitni|aap|kaise|bachcha)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "The team will check and confirm the age details for you."
+    : "Umar ki sahi jaankari team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksAge && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+/**
  * Service-price mismatch correction (29 Dec round 38): T012 retest me
  * model ne services list me "kids haircut Rs 490" likh diya — advance
  * amount (Rs 490) service price me ghus gaya, jabki facts me kids
@@ -2048,6 +2227,347 @@ export function stripInventedUrgency(replyText: string, customerMessage: string,
  * untouched — wahan amount service price nahi, jod hai. Facts me item
  * na ho to kuch invent nahi hota.
  */
+/**
+ * Invented discount/offer strip (offline 30 Dec round 42, DRAFT —
+ * workspace draft, PC par apply pending; isolated harness me verify
+ * hua, repo/PC suite abhi nahi).
+ *
+ * Problem: stripInventedNoDiscount sirf ulta case pakadta hai ("koi
+ * discount nahi"). Facts me discount/offer bilkul na ho tab bhi model
+ * pakka bol deta hai "aapko 20% discount milega / first visit par 15%
+ * off hai / Rs 500 cashback milega / buy one get one free chal raha
+ * hai". Customer usi rate par aata hai, business ko ya jhootha rate
+ * dena padta hai ya jhagda hota hai — T012 wala discount confusion
+ * isi se shuru hua tha.
+ *
+ * Rule: facts me discount/offer/cashback/coupon ka grounded zikr ho
+ * to reply untouched (conservative; sirf "koi discount nahi" wale
+ * facts grounding nahi maane jayenge). Facts silent hon to pakki
+ * invented discount claim strip, price/baaki answer rehta hai.
+ * Hedged sahi jawab ("10% discount team confirm karegi", "discount
+ * mil sakta hai, team check karegi") aur negative ("discount nahi
+ * milega") untouched — negotiation flow waisa hi chalega.
+ * Customer ne discount/offer puchha ho to invented claim ki jagah
+ * honest team-check line.
+ *
+ * Pipeline: stripInventedAgeThreshold (round 38) ke bahar,
+ * correctServicePrices ke andar wrap karo, i.e.
+ * correctServicePrices(stripInventedDiscount(
+ *   stripInventedAgeThreshold(...), input.customerMessage, factTexts),
+ *   factTexts)
+ */
+export function stripInventedDiscount(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const invented = new RegExp(
+    "(" +
+    "\\b\\d+(?:\\.\\d+)?\\s*(?:%|percent)\\s*(?:discount|off|chhoot)\\b|" +
+    "\\b(?:discount|chhoot)\\b[^.?!]{0,25}\\b\\d+(?:\\.\\d+)?\\s*(?:%|percent)\\b|" +
+    "\\b(?:rs\\.?|₹)\\s*[\\d,]+\\s*(?:off|discount|chhoot|cashback)\\b|" +
+    "\\bcashback\\b[^.?!]{0,25}(?:rs\\.?|₹|\\d+\\s*(?:%|percent))|" +
+    "\\b(?:buy\\s*one\\s*get\\s*one|bogo|ek\\s+ke\\s+saath\\s+ek\\s+(?:free|muft))\\b|" +
+    "\\bcoupon\\s+code\\b[^.?!]{0,30}\\b(?:use|lagao|lagaye|apply|milega|off)\\b|" +
+    "\\b(?:discount|chhoot|special offer|festive offer)\\b[^.?!]{0,30}\\b(?:milega|milegi|mil jayega|mil jayegi|chal raha|chal rahi|available hai|de rahe|dete hain|apply hoga|pakka)\\b|" +
+    "\\b(?:first visit|pehli baar|new customer|student|senior citizen)\\b[^.?!]{0,35}\\b(?:discount|off|offer|chhoot)\\b" +
+    ")",
+    "iu",
+  );
+  const negative = /(discount|chhoot|offer|cashback)\s+(available\s+)?(nahi|nahin|not)|no discount|discount nahi (milega|milta|hai)|off nahi milega|jaankari nahi|jankari nahi|pata nahi/iu;
+  const hedged = /(discount|chhoot|offer|cashback)[^.?!,]{0,35}\bteam\b[^.?!,]{0,20}\b(confirm|check)\b|(discount|chhoot|offer|cashback)[^.?!,]{0,30}\b(confirm karegi|confirm karega|check karke|mil sakta|mil sakti|ho sakta|ho sakti|shayad|possibly)\b|\bteam\b[^.?!,]{0,45}\b(discount|chhoot|offer)\b[^.?!,]{0,30}\bconfirm\b/iu;
+  if (!invented.test(replyText)) return replyText;
+  const facts = factTexts.join(" ")
+    .replace(/(koi\s+)?(discount|chhoot|offer)\s+(available\s+)?(nahi|nahin)[^.?!]*/giu, "");
+  if (/\b(discount|chhoot|cashback|coupon|bogo|buy\s*one\s*get\s*one|special offer|festive offer)\b|\d+\s*(?:%|percent)\s*off\b/iu.test(facts)) return replyText;
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (negative.test(sentence) || hedged.test(sentence) || !invented.test(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "").split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b|\baur\b)\s*/iu).map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((c) => !invented.test(c) && c.length > 8);
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksDiscount = /\b(discount|chhoot|offer|cashback|coupon|off milega|kam hoga|kam kar)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For any discount or offer, the team will check and confirm for you."
+    : "Discount ya offer ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksDiscount && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+/**
+ * Invented delivery-time claim strip (offline 30 Dec round 45, DRAFT —
+ * workspace draft, PC par apply pending; isolated harness me verify
+ * hua, repo/PC suite abhi nahi).
+ *
+ * Problem: appendDurationLine sirf customer ke sawal par facts wali
+ * line jodta hai, lekin model khud pakka bol sakta hai "same day
+ * delivery ho jayegi", "30 minute me pahunch jayega" ya "kal tak
+ * delivery mil jayegi" jab facts delivery time par silent hon.
+ * Time par na pahunche to customer ka gussa aur refund demand pakka.
+ * Number bhi matter karta hai: facts me "delivery 2 din me" ho to
+ * "30 minute me delivery" phir bhi invented hai.
+ *
+ * Rule: per-claim grounding (same-day / next-day / express /
+ * exact duration number+unit). Jo claim facts me grounded hai wo
+ * rehti hai, baaki pakki claim strip hoti hai (price clause bachta
+ * hai). Delivery charge/area wali fact delivery time ko ground
+ * nahi karti; negated fact ("same day delivery nahi hoti") ground
+ * nahi karti. Service duration ("haircut 30 minute lagega") delivery
+ * claim nahi hai, untouched. Hedged team-confirm untouched; hedge
+ * claim se bandha hona chahiye. Customer ne delivery time puchha
+ * ho aur grounded claim na bache to honest team-check line.
+ *
+ * Pipeline: stripInventedTaxClaim (round 44) ke bahar,
+ * correctServicePrices ke andar wrap karo, i.e.
+ * correctServicePrices(stripInventedDeliveryTime(
+ *   stripInventedTaxClaim(...), input.customerMessage, factTexts),
+ *   factTexts)
+ */
+export function stripInventedDeliveryTime(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const deliveryWord = /\b(?:delivery|deliver\w*|pahunch\w*|bhej\s*(?:denge|diya|dete|dein))\b/iu;
+  const unitNorm = (u: string) => /min/iu.test(u) ? "minute" : /ghant|hour|hr/iu.test(u) ? "hour" : "day";
+  const claimedIn = (text: string): string[] => {
+    if (!deliveryWord.test(text)) return [];
+    const out: string[] = [];
+    if (/\bsame[-\s]?day\b|\baaj\s+hi\b[^.?!,]{0,20}\b(?:delivery|pahunch)|\b(?:delivery|pahunch\w*)\b[^.?!,]{0,15}\baaj\s+hi\b|\baaj\s+(?:shaam|sham|raat)\s+tak\b[^.?!,]{0,15}\b(?:delivery|pahunch)/iu.test(text)) out.push("sameday");
+    if (/\bnext[-\s]?day\b|\bkal\s+tak\b[^.?!,]{0,15}\b(?:delivery|pahunch)|\b(?:delivery|pahunch\w*)\b[^.?!,]{0,15}\bkal\s+tak\b/iu.test(text)) out.push("nextday");
+    if (/\b(?:express|fast|turant|immediate(?:ly)?|instant)\b[^.?!,]{0,15}\bdelivery\b|\bdelivery\b[^.?!,]{0,15}\b(?:turant|immediately|instant)\b/iu.test(text)) out.push("express");
+    const dur = /\b(\d+(?:\.\d+)?)\s*(minutes?|mins?|ghante|ghanta|hours?|hrs?|din|days?)\b/giu;
+    let m: RegExpExecArray | null;
+    while ((m = dur.exec(text)) !== null) out.push(`dur:${m[1]}:${unitNorm(m[2])}`);
+    return out;
+  };
+  if (!claimedIn(replyText).length) return replyText;
+  // Per-claim grounding. Delivery charge/area fact time ko ground
+  // nahi karti; negated fact ("same day delivery nahi hoti") bhi nahi.
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded = new Set<string>();
+  for (const clause of factClauses) {
+    if (/\b(?:nahi|nahin|not|no)\b[^.?!,]{0,20}\b(?:hoti|hota|ho\s*sakti|available|milegi|milti)\b|\b(?:delivery|pahunch\w*)\b[^.?!,]{0,20}\b(?:nahi|nahin)\b/iu.test(clause)) continue;
+    for (const name of claimedIn(clause)) grounded.add(name);
+  }
+  const hedged = /\b(?:delivery|pahunch\w*)\b[^.?!,]{0,45}\bteam\b[^.?!,]{0,20}\b(?:confirm|check)\b|\bteam\b[^.?!,]{0,45}\b(?:delivery|pahunch)\b[^.?!,]{0,30}\bconfirm\b|\b(?:delivery|pahunch\w*)\b[^.?!,]{0,30}\b(?:ho sakta|shayad|possibly|jaankari nahi|jankari nahi)\b/iu;
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    const ungrounded = claimedIn(sentence).filter((name) => !grounded.has(name));
+    if (!ungrounded.length || hedged.test(sentence)) {
+      kept.push(sentence);
+      continue;
+    }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((clause) =>
+      !claimedIn(clause).some((name) => !grounded.has(name)) && clause.length > 3);
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksTime = /\b(?:delivery|pahunch\w*)\b[^.?!,]{0,30}\b(?:kitna time|kitni der|kab|when|how long|kitne din)\b|\b(?:kitna time|kitni der|kitne din|how long)\b[^.?!,]{0,30}\b(?:delivery|pahunch)/iu.test(customerMessage);
+  const english = !/\b(?:hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|chalega|lagega)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For the delivery time, the team will check and confirm for you."
+    : "Delivery time ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  const groundedLeft = claimedIn(out).some((name) => grounded.has(name));
+  if (asksTime && !groundedLeft && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+/**
+ * Invented GST/tax claim strip (offline 30 Dec round 44, DRAFT —
+ * workspace draft, PC par apply pending; isolated harness me verify
+ * hua, repo/PC suite abhi nahi).
+ *
+ * Problem: appendGstInvoiceLine sirf customer ke GST sawal par facts
+ * wali line jodta hai, lekin model khud pakka bol sakta hai "price
+ * me GST included hai", "18% GST alag se lagega" ya "GST nahi lagta"
+ * jab facts tax par silent hon. Bill par total alag aata hai aur
+ * customer counter par jhagda karta hai. Direction bhi matter karti
+ * hai: facts me "GST included" ho to "GST extra lagega" phir bhi
+ * invented hai.
+ *
+ * Rule: per-direction grounding (included / extra / no-tax). Jo
+ * direction facts me grounded hai wo rehti hai, baaki pakki claim
+ * strip hoti hai (price clause bachta hai). GST invoice/bill milne
+ * ki baat tax direction ko ground nahi karti. Hedged team-confirm
+ * untouched; hedge claim se bandha hona chahiye. Customer ne tax
+ * puchha ho aur grounded claim na bache to honest team-check line.
+ *
+ * Pipeline: stripInventedPaymentMethod (round 43) ke bahar,
+ * correctServicePrices ke andar wrap karo, i.e.
+ * correctServicePrices(stripInventedTaxClaim(
+ *   stripInventedPaymentMethod(...), input.customerMessage, factTexts),
+ *   factTexts)
+ */
+export function stripInventedTaxClaim(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const taxWord = /\b(?:gst|tax|taxes|vat)\b/iu;
+  const directions: Array<[string, RegExp]> = [
+    ["included", /\b(?:gst|tax|taxes)\b[^.?!,]{0,25}\b(?:included|include|shamil|shaamil)\b|\b(?:included|including|shamil|shaamil)\b[^.?!,]{0,20}\b(?:gst|tax|taxes)\b|\bprice\b[^.?!,]{0,20}\bme\b[^.?!,]{0,15}\b(?:gst|tax)\b|\bsab taxes?\b[^.?!,]{0,15}\b(?:included|shamil)\b/iu],
+    ["extra", /\b(?:gst|tax|taxes)\b[^.?!,]{0,25}\b(?:alag|extra|upar se|additional)\b|\b(?:alag|extra)\b[^.?!,]{0,20}\b(?:gst|tax)\b|\bplus\s+(?:gst|tax)\b|\b\d+(?:\.\d+)?\s*%\s*(?:gst|tax)\b|\b(?:gst|tax)\b[^.?!,]{0,15}\blagega\b|\btaxes?\s+extra\b/iu],
+    ["none", /\b(?:gst|tax)\b[^.?!,]{0,20}\b(?:nahi|nahin|not)\b[^.?!,]{0,15}\b(?:lagta|lagega|lagti|charged|applicable)\b|\bbina\s+(?:gst|tax)\b|\bno\s+(?:gst|tax)\b|\btax[-\s]?free\b|\bgst[-\s]?free\b/iu],
+  ];
+  const claimedIn = (text: string) => directions
+    .filter(([, re]) => re.test(text))
+    .map(([name]) => name);
+  if (!taxWord.test(replyText) || !claimedIn(replyText).length) return replyText;
+  // Per-direction grounding. GST bill/invoice milne ki fact tax
+  // direction ko ground nahi karti; negated included fact ("GST
+  // included nahi hai") included ko ground nahi karti.
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded = new Set<string>();
+  for (const clause of factClauses) {
+    if (!taxWord.test(clause)) continue;
+    for (const name of claimedIn(clause)) {
+      if (name === "included" && /\b(?:included|shamil)\b[^.?!,]{0,12}\b(?:nahi|nahin|not)\b|\b(?:nahi|nahin|not)\b[^.?!,]{0,15}\b(?:included|shamil)\b/iu.test(clause)) continue;
+      grounded.add(name);
+    }
+  }
+  const hedged = /\b(?:gst|tax|taxes)\b[^.?!,]{0,40}\bteam\b[^.?!,]{0,20}\b(?:confirm|check)\b|\bteam\b[^.?!,]{0,45}\b(?:gst|tax)\b[^.?!,]{0,30}\bconfirm\b|\b(?:gst|tax)\b[^.?!,]{0,30}\b(?:ho sakta|shayad|possibly|jaankari nahi|jankari nahi)\b/iu;
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    const ungrounded = claimedIn(sentence).filter((name) => !grounded.has(name));
+    if (!ungrounded.length || hedged.test(sentence)) {
+      kept.push(sentence);
+      continue;
+    }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good = clauses.filter((clause) =>
+      !claimedIn(clause).some((name) => !grounded.has(name)) && clause.length > 3);
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksTax = taxWord.test(customerMessage);
+  const english = !/\b(?:hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|chalega|lagega)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For GST/tax details, the team will check and confirm for you."
+    : "GST/tax ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  const groundedLeft = claimedIn(out).some((name) => grounded.has(name));
+  if (asksTax && !groundedLeft && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+/**
+ * Invented payment-method strip (offline 30 Dec round 43, DRAFT —
+ * workspace draft, PC par apply pending; isolated harness me verify
+ * hua, repo/PC suite abhi nahi).
+ *
+ * Problem: appendPaymentMethodLine sirf facts wale methods jodta hai,
+ * lekin model khud pakka bol sakta hai "UPI chalega, card bhi accept
+ * karte hain, cash bhi de sakte hain" jab facts me payment method
+ * kuch bhi na ho, ya facts me sirf UPI ho aur card/cash invent ho
+ * jaye. Customer usi bharose aata hai, counter par jhagda hota hai.
+ * Advance "UPI se bhej dijiye" wali invented instruction bhi yahi hai.
+ *
+ * Rule: per-method grounding. Jo method facts me grounded hai wo
+ * rehta hai, jo nahi hai uski pakki claim strip hoti hai (list me
+ * sirf ungrounded token hatta hai, grounded method + price clause
+ * bachta hai). Facts me "card nahi chalta" card ko ground nahi karta.
+ * Hedged ("UPI chalega ya nahi team confirm karegi") aur negative
+ * ("card nahi chalta") untouched. Customer ne payment puchha ho aur
+ * koi grounded method reply me na bache to honest team-check line.
+ *
+ * Pipeline: stripInventedDiscount (round 42) ke bahar,
+ * correctServicePrices ke andar wrap karo, i.e.
+ * correctServicePrices(stripInventedPaymentMethod(
+ *   stripInventedDiscount(...), input.customerMessage, factTexts),
+ *   factTexts)
+ */
+export function stripInventedPaymentMethod(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const methods: Array<[string, RegExp]> = [
+    ["upi", /\b(?:upi|gpay|google pay|phonepe|paytm)\b/iu],
+    ["card", /\b(?:credit card|debit card|card)\b/iu],
+    ["cash", /\bcash\b(?!\s*back)/iu],
+    ["netbanking", /\bnet ?banking\b/iu],
+    ["transfer", /\bbank transfer\b/iu],
+    ["wallet", /\bwallet\b/iu],
+    ["cheque", /\b(?:cheque|check payment)\b/iu],
+    ["cod", /\b(?:cash on delivery|cod)\b/iu],
+  ];
+  const claimVerb = /\b(?:chalega|chalegi|chalta|chalti|accept|accepted|ho jayega|ho jayegi|se payment|se pay|se bhej|se de|de sakte|de sakti|pay kar|payment kar|le lete|le lenge|available hai|bhi chalega|bhi accept|kar dijiye|kar dijiyega|bhej dijiye)\b/iu;
+  const claimedIn = (text: string) => methods
+    .filter(([, re]) => re.test(text))
+    .map(([name]) => name);
+  // Claim tabhi maano jab acceptance/payment verb paas ho, ya method
+  // payment list me ho ("UPI, card aur cash accepted hai" verb list ke
+  // end me hota hai, isliye sentence-level verb check kaafi hai).
+  const isClaim = (sentence: string) => claimedIn(sentence).length > 0
+    && (claimVerb.test(sentence)
+      || /\b(?:payment|pay)\b[^.?!]{0,30}\b(?:upi|card|cash|net ?banking|bank transfer|wallet)\b/iu.test(sentence)
+      || /\b(?:upi|card|cash|net ?banking|bank transfer|wallet)\b[^.?!]{0,20}\bse\b/iu.test(sentence));
+  if (!isClaim(replyText)) return replyText;
+  // Per-method grounding: negated fact clause ("card nahi chalta")
+  // us method ko ground nahi karti; membership/gift card bhi nahi.
+  const factClauses = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|[,;]\s*/u).map((t) => t.trim()).filter(Boolean);
+  const grounded = new Set<string>();
+  for (const clause of factClauses) {
+    if (/\b(?:nahi|nahin|not|no)\b[^.?!]{0,20}\b(?:chalta|chalega|accept|leta|lete)\b|\b(?:chalta|chalega|accept)\b[^.?!]{0,10}\b(?:nahi|nahin)\b/iu.test(clause)) continue;
+    if (/\b(?:membership|loyalty|gift|discount|id) card\b/iu.test(clause)) continue;
+    for (const name of claimedIn(clause)) grounded.add(name);
+  }
+  const negative = /\b(?:upi|card|cash|net ?banking|bank transfer|wallet|cheque)\b[^.?!,]{0,25}\b(?:nahi|nahin)\b[^.?!,]{0,20}\b(?:chalta|chalega|chalegi|accept|leta|lete|hoga)\b|\b(?:nahi|nahin)\b[^.?!,]{0,15}\b(?:upi|card|cash)\b|jaankari nahi|jankari nahi|pata nahi/iu;
+  const hedged = /\b(?:upi|card|cash|net ?banking|bank transfer|wallet|payment)\b[^.?!,]{0,35}\bteam\b[^.?!,]{0,20}\b(?:confirm|check)\b|\bteam\b[^.?!,]{0,45}\b(?:upi|card|cash|payment)\b[^.?!,]{0,30}\bconfirm\b|\b(?:upi|card|cash)\b[^.?!,]{0,30}\b(?:chal sakta|chal sakti|ho sakta|ho sakti|shayad|possibly)\b/iu;
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    const ungrounded = claimedIn(sentence).filter((name) => !grounded.has(name));
+    if (!ungrounded.length || !isClaim(sentence) || negative.test(sentence) || hedged.test(sentence)) {
+      kept.push(sentence);
+      continue;
+    }
+    stripped = true;
+    const clauses = sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bpar\b|\bmagar\b|\bbut\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+    const good: string[] = [];
+    for (const clause of clauses) {
+      const clauseUngrounded = claimedIn(clause).filter((name) => !grounded.has(name));
+      if (!clauseUngrounded.length) { if (clause.length > 3 || claimedIn(clause).length) good.push(clause); continue; }
+      const clauseGrounded = claimedIn(clause).filter((name) => grounded.has(name));
+      if (!clauseGrounded.length) continue;
+      // Mixed list: sirf ungrounded method token hatao, baaki rakho.
+      let cleaned = clause;
+      for (const name of clauseUngrounded) {
+        const re = methods.find(([n]) => n === name)?.[1];
+        if (re) cleaned = cleaned.replace(new RegExp(`\\s*(?:,|\\baur\\b|\\band\\b)?\\s*${re.source}\\s*(?:,|\\baur\\b|\\band\\b)?`, "giu"), " ");
+      }
+      cleaned = cleaned.replace(/\s+/gu, " ").replace(/\s+,/gu, ",").replace(/,\s*,/gu, ",").trim()
+        .replace(/^,\s*/u, "").replace(/,\s*$/u, "");
+      if (cleaned.length > 8) good.push(cleaned);
+    }
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksPayment = /\b(?:upi|card|cash|payment|pay|net ?banking|wallet)\b/iu.test(customerMessage);
+  const english = !/\b(?:hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|chalega)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For payment options, the team will check and confirm for you."
+    : "Payment options ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  const groundedLeft = claimedIn(out).some((name) => grounded.has(name));
+  if (asksPayment && !groundedLeft && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
 export function correctServicePrices(replyText: string, factTexts: string[] = []): string {
   const items = parsePricedItems(factTexts);
   if (!items.length) return replyText;
@@ -2136,7 +2656,7 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
   const modelEmpatheticPolicy = /(sorry|maaf|khed)/iu.test(response.replyText) && /(wapas|badal|exchange|warranty|estimate|approval|charge|refund|din ke andar|ghante pehle)/iu.test(response.replyText);
   const baseModelReply = estimateAsk && guaranteeRefusalPattern.test(response.replyText)
     ? estimateReply
-    : correctServicePrices(stripInventedUrgency(stripInventedCredentials(stripInventedSocialProof(stripInventedFreebie(stripInventedResultGuarantee(stripInventedAccompaniment(appendGstInvoiceLine(appendAgeLimitLine(appendStaffPreferenceLine(appendDocumentsLine(appendTrialLine(appendEmiLine(appendMinimumOrderLine(appendWarrantyLine(appendRefundExchangeLine(appendHomeServiceLine(appendDurationLine(appendWalkInLine(appendParkingLine(appendAddressLine(appendOpeningHoursLine(appendVariantPricesLine(appendKeepBookingAckLine(appendBudgetOptionLine(appendClarifyOptionsLine(appendPersonalNumberRefusalLine(appendReschedulePolicyLine(appendPromptRefusalLine(appendPaymentMethodLine(appendDiscountCapLine(appendRequestNoteLine(appendCancelPolicyLine(appendQuantityTotal(appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(verifyAdvanceBase(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(stripCitationIds(response.replyText), input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), factTexts);
+    : correctServicePrices(stripInventedDeliveryTime(stripInventedTaxClaim(stripInventedPaymentMethod(stripInventedDiscount(stripInventedAgeThreshold(stripInventedWarranty(stripInventedUrgency(stripInventedCredentials(stripInventedSocialProof(stripInventedFreebie(stripInventedResultGuarantee(stripInventedAccompaniment(appendGstInvoiceLine(appendAgeLimitLine(appendStaffPreferenceLine(appendDocumentsLine(appendTrialLine(appendEmiLine(appendMinimumOrderLine(appendWarrantyLine(appendRefundExchangeLine(appendHomeServiceLine(appendDurationLine(appendWalkInLine(appendParkingLine(appendAddressLine(appendOpeningHoursLine(appendVariantPricesLine(appendKeepBookingAckLine(appendBudgetOptionLine(appendClarifyOptionsLine(appendPersonalNumberRefusalLine(appendReschedulePolicyLine(appendPromptRefusalLine(appendPaymentMethodLine(appendDiscountCapLine(appendRequestNoteLine(appendCancelPolicyLine(appendQuantityTotal(appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(verifyAdvanceBase(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(stripCitationIds(response.replyText), input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), factTexts);
   // Payment rescue: models sometimes claim "payment ki jankari nahi hai" even
   // when the facts state the payment methods. Answer with the fact sentence.
   const paymentAsk = /\b(payment|upi|paytm|gpay|phonepe|card se|cash)\b/iu.test(input.customerMessage);
