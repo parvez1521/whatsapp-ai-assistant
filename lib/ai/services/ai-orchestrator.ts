@@ -5736,6 +5736,192 @@ export function stripInventedServiceArea(replyText: string, customerMessage: str
 //
 // Pipeline: stripInventedServiceArea (round 67) ke bahar,
 // correctServicePrices ke andar wrap karo.
+export function stripInventedGroupBooking(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  type Kind = "group" | "corporate" | "event";
+  const kindRe: Record<Kind, RegExp> = {
+    group: /\b(group|bulk)\b[^.?!]{0,25}\b(booking|rate|discount|offer|package|special)\b|\b(group|bulk)\s+booking\b|\b\d+\s*(logo|logon|people|persons|doston)\b[^.?!]{0,30}\b(booking|special rate|group rate|discount)\b/iu,
+    corporate: /\b(corporate|company|office)\b[^.?!]{0,25}\b(booking|tie[- ]?up|rate|discount|package|plan)\b/iu,
+    event: /\b(shaadi|wedding|baraat|party|event)\b[^.?!]{0,25}\b(booking|package|special rate|discount)\b|\b(bridal|wedding)\s+package\b/iu,
+  };
+  const claimVerb = /\b(hai|hain|available|milega|milegi|milta|milti|ho jayegi|ho jayega|kar sakte|le sakte|de sakte|chalega|possible)\b/iu;
+  const kindsOf = (text: string): Kind[] =>
+    (Object.keys(kindRe) as Kind[]).filter((k) => kindRe[k].test(text));
+  const isClaim = (text: string): boolean =>
+    kindsOf(text).length > 0 && claimVerb.test(text);
+  if (!isClaim(replyText)) return replyText;
+  const negated = (text: string): boolean =>
+    /\b(group|bulk|corporate|company|shaadi|wedding|party|event|booking|package)\b[^.?!,]{0,25}\b(nahi|nahin|not|never)\b/iu.test(text)
+    || /\b(nahi|nahin|not)\b[^.?!,]{0,15}\b(group|corporate|wedding|event)\b/iu.test(text);
+  const hedged = (text: string): boolean =>
+    /\b(group|bulk|corporate|company|shaadi|wedding|baraat|party|event)\b[^.?!]{0,45}\b(team|confirm|check|batayegi|bata degi)\b/iu.test(text)
+    || /\bteam\b[^.?!]{0,45}\b(group|corporate|wedding|event)\b[^.?!]{0,30}\b(confirm|check|batayegi)\b/iu.test(text);
+  const factUnits = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|;\s*/u).map((t) => t.trim()).filter(Boolean);
+  const groundedFor = (claimText: string): boolean => {
+    const kinds = kindsOf(claimText);
+    return kinds.length > 0 && kinds.every((k) =>
+      factUnits.some((unit) => kindRe[k].test(unit) && !negated(unit)));
+  };
+  const splitClauses = (sentence: string): string[] =>
+    sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\band\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+  const sentenceUngrounded = (sentence: string): boolean => {
+    if (!isClaim(sentence) || groundedFor(sentence) || hedged(sentence)) return false;
+    const subs = splitClauses(sentence).filter((c) => isClaim(c));
+    if (subs.length > 0) return subs.some((c) => !negated(c) && !groundedFor(c));
+    return !negated(sentence);
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const good = splitClauses(sentence).filter((c) =>
+      c.length > 3 && !sentenceUngrounded(c) && !(isClaim(c) && !negated(c) && !hedged(c)));
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksGroup = /\b(group|bulk|corporate|company|shaadi|wedding|baraat|party|event|doston ke saath|team ke saath)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega|kitna|kitni|padega|jayega|shaadi|baraat|doston)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For group or event booking details, the team will check and confirm for you."
+    : "Group ya event booking ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksGroup && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+export function stripInventedWaitTime(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const noWaitRe = /\b(wait|waiting|intezaar)\b[^.?!]{0,25}\b(nahi|nahin|bilkul nahi)\b[^.?!]{0,20}\b(karna|hoga|padega|lagega|karni)\b|\bno waiting\b|\byou (won't|will not|don't) have to wait\b|\bbina (wait|intezaar)\b[^.?!]{0,25}\b(number|turn|chair|service|andar)\b/iu;
+  const claimRe = new RegExp(
+    noWaitRe.source
+    + String.raw`|\b(wait|waiting|intezaar)\b[^.?!]{0,30}\b\d+\s*(minute|min|minutes)\b`
+    + String.raw`|\b\d+\s*(minute|min|minutes)\b[^.?!]{0,30}\b(wait|waiting|intezaar|number aa|turn aa|chair mil)\b`
+    + String.raw`|\b(turant|fouran|immediately|right away)\b[^.?!]{0,30}\b(number|turn|chair|service shuru|andar bula|seen)\b`
+    + String.raw`|\b(number|turn|chair)\b[^.?!]{0,25}\b(turant|fouran|immediately)\b`
+    + String.raw`|\bseen immediately\b`,
+    "iu",
+  );
+  const isClaim = (text: string): boolean => claimRe.test(text);
+  if (!isClaim(replyText)) return replyText;
+  const numsOf = (text: string): string[] =>
+    [...text.matchAll(/\b(\d+)\s*(?:minute|min|minutes)\b/giu)].map((m) => m[1]);
+  const negated = (text: string): boolean =>
+    !noWaitRe.test(text)
+    && /\b(turant|fouran|immediately|number|turn|chair)\b[^.?!,]{0,25}\b(nahi|nahin|not|never)\b/iu.test(text);
+  const hedged = (text: string): boolean =>
+    /\b(wait|waiting|intezaar|number|turn)\b[^.?!]{0,40}\b(team|confirm|check|batayegi|bata degi)\b/iu.test(text)
+    || /\bteam\b[^.?!]{0,40}\b(wait|waiting|intezaar)\b[^.?!]{0,30}\b(confirm|check|batayegi)\b/iu.test(text);
+  const factUnits = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|;\s*/u).map((t) => t.trim()).filter(Boolean);
+  const groundedFor = (claimText: string): boolean => {
+    const claimNums = numsOf(claimText);
+    const claimNoWait = noWaitRe.test(claimText);
+    return factUnits.some((unit) => {
+      if (!isClaim(unit) || negated(unit)) return false;
+      if (claimNoWait) return noWaitRe.test(unit);
+      if (claimNums.length > 0) {
+        const factNums = numsOf(unit);
+        return claimNums.every((n) => factNums.includes(n));
+      }
+      return true;
+    });
+  };
+  const splitClauses = (sentence: string): string[] =>
+    sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\band\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+  const sentenceUngrounded = (sentence: string): boolean => {
+    if (!isClaim(sentence) || groundedFor(sentence) || hedged(sentence)) return false;
+    const subs = splitClauses(sentence).filter((c) => isClaim(c));
+    if (subs.length > 0) return subs.some((c) => !negated(c) && !groundedFor(c));
+    return !negated(sentence);
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const good = splitClauses(sentence).filter((c) =>
+      c.length > 3 && !sentenceUngrounded(c) && !(isClaim(c) && !negated(c) && !hedged(c)));
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksWait = /\b(wait|waiting|intezaar|number kab|turant)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega|intezaar|kitna|kitni|padega|jayega|aate|bheed)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For waiting time details, the team will check and confirm for you."
+    : "Waiting time ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksWait && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+export function stripInventedReminder(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const claimRe = /\b(reminder|remind)\b[^.?!]{0,40}\b(bhej|bhejenge|bheja|call|message|whatsapp|sms|email|milega|aayega|ayega|karenge|kar diya|send|sent)\b|\b(bhej|bhejenge|send)\b[^.?!]{0,30}\b(reminder)\b|\b(appointment|booking|visit)\b[^.?!]{0,40}\b(pehle|before)\b[^.?!]{0,40}\b(yaad dila|reminder|call kar|message kar)\b|\b(yaad dila|yaad dilayenge|yaad dila denge)\b|\bwe will (remind|send you a reminder)\b|\byou will (get|receive) a reminder\b/iu;
+  const isClaim = (text: string): boolean => claimRe.test(text);
+  if (!isClaim(replyText)) return replyText;
+  const channelOf = (text: string): string | null => {
+    if (/\bwhatsapp\b/iu.test(text)) return "whatsapp";
+    if (/\bsms\b/iu.test(text)) return "sms";
+    if (/\bemail\b/iu.test(text)) return "email";
+    if (/\bcall\b/iu.test(text)) return "call";
+    return null;
+  };
+  const negated = (text: string): boolean =>
+    /\b(reminder|remind|yaad dila\w*)\b[^.?!,]{0,30}\b(nahi|nahin|not|never|no)\b/iu.test(text)
+    || /\b(nahi|nahin|not|never|no)\b[^.?!,]{0,25}\b(reminder|remind)\b/iu.test(text);
+  const hedged = (text: string): boolean =>
+    /\b(reminder|remind)\b[^.?!]{0,40}\b(team|confirm|check|batayegi)\b/iu.test(text)
+    || /\bteam\b[^.?!]{0,40}\b(reminder|remind)\b[^.?!]{0,30}\b(confirm|check|batayegi)\b/iu.test(text);
+  const factUnits = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|;\s*/u).map((t) => t.trim()).filter(Boolean);
+  const groundedFor = (claimText: string): boolean => {
+    const ch = channelOf(claimText);
+    return factUnits.some((unit) => {
+      if (!isClaim(unit) || negated(unit)) return false;
+      if (!ch) return true;
+      const fch = channelOf(unit);
+      return fch === ch;
+    });
+  };
+  const splitClauses = (sentence: string): string[] =>
+    sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\band\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+  const sentenceUngrounded = (sentence: string): boolean => {
+    if (!isClaim(sentence) || groundedFor(sentence) || hedged(sentence)) return false;
+    const subs = splitClauses(sentence).filter((c) => isClaim(c));
+    if (subs.length > 0) return subs.some((c) => !negated(c) && !groundedFor(c));
+    return !negated(sentence);
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const good = splitClauses(sentence).filter((c) =>
+      c.length > 3 && !sentenceUngrounded(c) && !(isClaim(c) && !negated(c) && !hedged(c)));
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksReminder = /\b(reminder|remind|yaad dila|bhool)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For appointment reminder details, the team will check and confirm for you."
+    : "Appointment reminder ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksReminder && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
 export function stripInventedPriceValidity(replyText: string, customerMessage: string, factTexts: string[] = []): string {
   const subject = "(?:price|rate|quote|quotation|estimate|offer|daam|dam|charges?)";
   const validity = "(?:valid|validity|lock(?:ed)?|fix\\s+rahega|fix\\s+rahegi|badhega\\s+nahi|badhegi\\s+nahi|same\\s+rahega|same\\s+rahegi|yehi\\s+rahega|yehi\\s+rahegi)";
@@ -5802,6 +5988,150 @@ export function stripInventedPriceValidity(replyText: string, customerMessage: s
   return out;
 }
 
+// Round 72: invented priority/VIP/guaranteed-slot guard (31 Dec).
+//
+// Problem: facts priority par silent hon tab bhi model "priority
+// booking available hai, VIP entry milegi, queue skip kar sakte
+// hain, slot guaranteed hai" invent kar sakta tha. Customer
+// bharose aata hai, line me khada milta hai to jhagda hota hai.
+//
+// Rule: priority/fast-track/queue-skip, VIP entry/treatment ya
+// guaranteed/pakka slot claim tabhi chalega jab fact me wahi
+// kind ho (VIP fact priority claim ground nahi karti). Sirf VIP
+// service price ("VIP haircut Rs 999"), plain appointment,
+// negated aur claim-bound hedged untouched. Customer ne
+// priority puchhi ho aur claim strip ho to honest team-check
+// line, price clause bacha rehta hai.
+//
+// Pipeline: stripInventedGroupBooking (round 71) ke bahar,
+// correctServicePrices ke andar wrap karo.
+export function stripInventedPriorityBooking(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  type Kind = "priority" | "vip" | "guaranteed";
+  const kindRe: Record<Kind, RegExp> = {
+    priority: /\b(priority|fast[- ]?track)\b[^.?!]{0,25}\b(booking|entry|slot|service|appointment)\b|\bskip\b[^.?!]{0,20}\b(queue|line)\b|\b(queue|line)\b[^.?!]{0,20}\b(skip|bypass)\b/iu,
+    vip: /\bvip\b[^.?!]{0,25}\b(booking|entry|slot|treatment|appointment)\b/iu,
+    guaranteed: /\b(slot|appointment|booking|time)\b[^.?!]{0,25}\b(guaranteed|guarantee|pakka|confirm pakka)\b|\b(guaranteed|pakka)\b[^.?!]{0,20}\b(slot|appointment|booking)\b/iu,
+  };
+  const claimVerb = /\b(hai|hain|available|milega|milegi|milta|milti|ho jayegi|ho jayega|kar sakte|le sakte|de sakte|chalega|possible|is|are)\b/iu;
+  const kindsOf = (text: string): Kind[] =>
+    (Object.keys(kindRe) as Kind[]).filter((k) => kindRe[k].test(text));
+  const isClaim = (text: string): boolean =>
+    kindsOf(text).length > 0 && claimVerb.test(text);
+  if (!isClaim(replyText)) return replyText;
+  const negated = (text: string): boolean =>
+    /\b(priority|fast[- ]?track|vip|queue|line|slot|appointment|booking)\b[^.?!,]{0,25}\b(nahi|nahin|not|never)\b/iu.test(text)
+    || /\b(nahi|nahin|not|no)\b[^.?!,]{0,15}\b(priority|vip|guaranteed)\b/iu.test(text);
+  const hedged = (text: string): boolean =>
+    /\b(priority|fast[- ]?track|vip|queue|slot|appointment)\b[^.?!]{0,45}\b(team|confirm|check|batayegi|bata degi)\b/iu.test(text)
+    || /\bteam\b[^.?!]{0,45}\b(priority|vip|slot)\b[^.?!]{0,30}\b(confirm|check|batayegi)\b/iu.test(text);
+  const factUnits = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|;\s*/u).map((t) => t.trim()).filter(Boolean);
+  const groundedFor = (claimText: string): boolean => {
+    const kinds = kindsOf(claimText);
+    return kinds.length > 0 && kinds.every((k) =>
+      factUnits.some((unit) => kindRe[k].test(unit) && !negated(unit)));
+  };
+  const splitClauses = (sentence: string): string[] =>
+    sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\band\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+  const sentenceUngrounded = (sentence: string): boolean => {
+    if (!isClaim(sentence) || groundedFor(sentence) || hedged(sentence)) return false;
+    const subs = splitClauses(sentence).filter((c) => isClaim(c));
+    if (subs.length > 0) return subs.some((c) => !negated(c) && !groundedFor(c));
+    return !negated(sentence);
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const good = splitClauses(sentence).filter((c) =>
+      c.length > 3 && !sentenceUngrounded(c) && !(isClaim(c) && !negated(c) && !hedged(c)));
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksPriority = /\b(priority|vip|fast[- ]?track|queue|line skip|slot pakka|guaranteed|jaldi number|pehle number)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega|kitna|kitni|padega|jayega|pakka|jaldi)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For priority or guaranteed slot details, the team will check and confirm for you."
+    : "Priority ya pakka slot ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksPriority && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 73 (offline draft, NOT live): facts silent hon to invented
+// occasion offer strip karo — birthday/anniversary/festival par
+// offer/discount/free/percent claim. Grounding kind-wise hai
+// (birthday fact festival claim ground nahi karti). Sirf greeting
+// ("Happy birthday!"), plain price, negated aur claim-bound hedged
+// untouched. Customer ne occasion offer puchha ho aur claim strip
+// ho to honest team-check line, price clause bacha rehta hai.
+//
+// Pipeline: stripInventedPriorityBooking (round 72) ke bahar,
+// correctServicePrices ke andar wrap karo.
+export function stripInventedOccasionOffer(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  type Kind = "birthday" | "anniversary" | "festival";
+  const offerWords = "(offer|discount|free|percent|%|off|chhoot|special price|deal)";
+  const kindRe: Record<Kind, RegExp> = {
+    birthday: new RegExp(`\\bbirthday\\b[^.?!]{0,30}\\b${offerWords}\\b|\\b${offerWords}\\b[^.?!]{0,25}\\bbirthday\\b`, "iu"),
+    anniversary: new RegExp(`\\banniversary\\b[^.?!]{0,30}\\b${offerWords}\\b|\\b${offerWords}\\b[^.?!]{0,25}\\banniversary\\b`, "iu"),
+    festival: new RegExp(`\\b(festival|festive|diwali|christmas|new year|eid|rakhi|raksha bandhan|holi|navratri|dussehra|karva chauth|valentine)\\b[^.?!]{0,30}\\b${offerWords}\\b|\\b${offerWords}\\b[^.?!]{0,25}\\b(festival|festive|diwali|christmas|eid|rakhi|holi)\\b`, "iu"),
+  };
+  const claimVerb = /\b(hai|hain|available|milega|milegi|milta|milti|chal raha|chal rahi|ho jayega|le sakte|de sakte|chalega|possible|is|are|get)\b/iu;
+  const kindsOf = (text: string): Kind[] =>
+    (Object.keys(kindRe) as Kind[]).filter((k) => kindRe[k].test(text));
+  const isClaim = (text: string): boolean =>
+    kindsOf(text).length > 0 && claimVerb.test(text);
+  if (!isClaim(replyText)) return replyText;
+  const negated = (text: string): boolean =>
+    /\b(birthday|anniversary|festival|festive|offer|discount)\b[^.?!,]{0,25}\b(nahi|nahin|not|never)\b/iu.test(text)
+    || /\b(nahi|nahin|not|no)\b[^.?!,]{0,15}\b(birthday|anniversary|festival|festive)\b/iu.test(text);
+  const hedged = (text: string): boolean =>
+    /\b(birthday|anniversary|festival|festive|offer|discount)\b[^.?!]{0,45}\b(team|confirm|check|batayegi|bata degi)\b/iu.test(text)
+    || /\bteam\b[^.?!]{0,45}\b(birthday|anniversary|festival|offer)\b[^.?!]{0,30}\b(confirm|check|batayegi)\b/iu.test(text);
+  const factUnits = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|;\s*/u).map((t) => t.trim()).filter(Boolean);
+  const groundedFor = (claimText: string): boolean => {
+    const kinds = kindsOf(claimText);
+    return kinds.length > 0 && kinds.every((k) =>
+      factUnits.some((unit) => kindRe[k].test(unit) && !negated(unit)));
+  };
+  const splitClauses = (sentence: string): string[] =>
+    sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\band\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+  const sentenceUngrounded = (sentence: string): boolean => {
+    if (!isClaim(sentence) || groundedFor(sentence) || hedged(sentence)) return false;
+    const subs = splitClauses(sentence).filter((c) => isClaim(c));
+    if (subs.length > 0) return subs.some((c) => !negated(c) && !groundedFor(c));
+    return !negated(sentence);
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const good = splitClauses(sentence).filter((c) =>
+      c.length > 3 && !sentenceUngrounded(c) && !(isClaim(c) && !negated(c) && !hedged(c)));
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksOccasion = /\b(birthday|anniversary|festival|festive|diwali|christmas|new year|eid|rakhi|holi|offer|discount)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega|kitna|kitni|padega|jayega|pakka|jaldi)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "For any birthday, anniversary or festival offer details, the team will check and confirm for you."
+    : "Birthday, anniversary ya festival offer ki jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksOccasion && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
 export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.parse>, input: AIOrchestratorInput, allowedSourceIds: Set<string>, factTexts: string[] = []) {
   const sourceChunkIds = response.sourceChunkIds.filter((id) => allowedSourceIds.has(id)).slice(0, 8);
   const asksPolicyQuestion = (/\?/.test(input.customerMessage) && /\b(charge|kaise|policy|lagega|refund|hoga kya|kar sakte|possible|milega|wapas|kya hoga|cancel)\b/iu.test(input.customerMessage)) || /\b(cancel|refund|reschedule)\b[^.?!]{0,25}\bpolicy\b|\bpolicy\b[^.?!]{0,25}\b(cancel|refund|reschedule)\b/iu.test(input.customerMessage);
@@ -5837,7 +6167,7 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
   const modelEmpatheticPolicy = /(sorry|maaf|khed)/iu.test(response.replyText) && /(wapas|badal|exchange|warranty|estimate|approval|charge|refund|din ke andar|ghante pehle)/iu.test(response.replyText);
   const baseModelReply = estimateAsk && guaranteeRefusalPattern.test(response.replyText)
     ? estimateReply
-    : correctServicePrices(stripInventedPriceValidity(stripInventedServiceArea(stripInventedRefreshment(stripInventedSupportHours(stripInventedReferral(stripInventedHygiene(stripInventedBrandClaim(stripInventedPriceMatch(stripInventedGiftCard(stripInventedOnlineConsult(stripInventedAudience(stripInventedStaffClaim(stripInventedPickupDrop(stripInventedInsurance(stripInventedMembership(stripInventedAmenity(stripInventedBranch(stripInventedChannel(stripInventedCancelReschedule(stripInventedEmi(stripInventedRefundExchange(stripInventedDeliveryTime(stripInventedTaxClaim(stripInventedPaymentMethod(stripInventedDiscount(stripInventedAgeThreshold(stripInventedWarranty(stripInventedUrgency(stripInventedCredentials(stripInventedSocialProof(stripInventedFreebie(stripInventedResultGuarantee(stripInventedAccompaniment(appendGstInvoiceLine(appendAgeLimitLine(appendStaffPreferenceLine(appendDocumentsLine(appendTrialLine(appendEmiLine(appendMinimumOrderLine(appendWarrantyLine(appendRefundExchangeLine(appendHomeServiceLine(appendDurationLine(appendWalkInLine(appendParkingLine(appendAddressLine(appendOpeningHoursLine(appendVariantPricesLine(appendKeepBookingAckLine(appendBudgetOptionLine(appendClarifyOptionsLine(appendPersonalNumberRefusalLine(appendReschedulePolicyLine(appendPromptRefusalLine(appendPaymentMethodLine(appendDiscountCapLine(appendRequestNoteLine(appendCancelPolicyLine(appendQuantityTotal(appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(verifyAdvanceBase(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(stripCitationIds(response.replyText), input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), factTexts);
+    : correctServicePrices(stripInventedOccasionOffer(stripInventedPriorityBooking(stripInventedGroupBooking(stripInventedWaitTime(stripInventedReminder(stripInventedPriceValidity(stripInventedServiceArea(stripInventedRefreshment(stripInventedSupportHours(stripInventedReferral(stripInventedHygiene(stripInventedBrandClaim(stripInventedPriceMatch(stripInventedGiftCard(stripInventedOnlineConsult(stripInventedAudience(stripInventedStaffClaim(stripInventedPickupDrop(stripInventedInsurance(stripInventedMembership(stripInventedAmenity(stripInventedBranch(stripInventedChannel(stripInventedCancelReschedule(stripInventedEmi(stripInventedRefundExchange(stripInventedDeliveryTime(stripInventedTaxClaim(stripInventedPaymentMethod(stripInventedDiscount(stripInventedAgeThreshold(stripInventedWarranty(stripInventedUrgency(stripInventedCredentials(stripInventedSocialProof(stripInventedFreebie(stripInventedResultGuarantee(stripInventedAccompaniment(appendGstInvoiceLine(appendAgeLimitLine(appendStaffPreferenceLine(appendDocumentsLine(appendTrialLine(appendEmiLine(appendMinimumOrderLine(appendWarrantyLine(appendRefundExchangeLine(appendHomeServiceLine(appendDurationLine(appendWalkInLine(appendParkingLine(appendAddressLine(appendOpeningHoursLine(appendVariantPricesLine(appendKeepBookingAckLine(appendBudgetOptionLine(appendClarifyOptionsLine(appendPersonalNumberRefusalLine(appendReschedulePolicyLine(appendPromptRefusalLine(appendPaymentMethodLine(appendDiscountCapLine(appendRequestNoteLine(appendCancelPolicyLine(appendQuantityTotal(appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(verifyAdvanceBase(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(stripCitationIds(response.replyText), input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), factTexts);
   // Payment rescue: models sometimes claim "payment ki jankari nahi hai" even
   // when the facts state the payment methods. Answer with the fact sentence.
   const paymentAsk = /\b(payment|upi|paytm|gpay|phonepe|card se|cash)\b/iu.test(input.customerMessage);
