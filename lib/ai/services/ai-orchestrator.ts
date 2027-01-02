@@ -615,7 +615,20 @@ export function verifyAdvanceBase(replyText: string, customerMessage: string, re
   let labelWrong = false;
   if (!(stated > 0) || Math.abs(stated - expected) <= 1) {
     const historyAmounts = [...history.join("\n").matchAll(/(?:Rs\.?|₹)\s*([\d,]+(?:\.\d+)?)/giu)].map((m) => Number(m[1].replace(/,/g, "")));
-    const lw = adjacent.find((v) => Math.abs(v - expected) > 1 && v > expected && v < itemsTotal && historyAmounts.includes(v));
+    // Round 93 (2 Jan pc92 retest, T012): discounted total history me
+    // likha hi nahi tha — model ne khud hisaab karke "50 percent
+    // advance Rs 882" bola (980 ka 90%, 10% discount ke baad wala
+    // total) aur sahi Rs 490 note me bhi tha, dono amounts customer
+    // ke saamne the. Advance-adjacent amount kisi mentioned base par
+    // mentioned discount percent lagane se banta ho to bhi wahi
+    // galat label hai, chahe history me wo amount kabhi aaya ho ya na.
+    const discountPercents = [...allText.matchAll(/(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)[^.?!]{0,20}?(?:discount|chhoot|off\b)/giu),
+      ...allText.matchAll(/(?:discount|chhoot)[^.?!]{0,20}?(\d+(?:\.\d+)?)\s*(?:%|percent\b|pratishat\b)/giu)]
+      .map((m) => Number(m[1])).filter((d) => d > 0 && d < 100);
+    const isDiscountedTotal = (v: number) => discountPercents.some((d) =>
+      amounts.some((base) => base > v && Math.abs(base * (100 - d) / 100 - v) <= 1));
+    const lw = adjacent.find((v) => Math.abs(v - expected) > 1 && v > expected && v < itemsTotal
+      && (historyAmounts.includes(v) || isDiscountedTotal(v)));
     if (!lw) return replyText;
     stated = lw; labelWrong = true;
   }
@@ -7649,6 +7662,180 @@ export function stripInventedFireSafety(replyText: string, customerMessage: stri
   return out;
 }
 
+// Round 91 (workspace draft, NOT live): facts silent hon to invented
+// security claim strip karo — "CCTV camera hai / lage hain", ulta
+// "CCTV nahi hai", "security guard hai / chowkidar hai", ulta
+// "security guard nahi hai". Grounding kind-wise + direction-wise
+// (CCTV fact guard claim ground nahi karti, ek direction dusri ko
+// nahi). Near-miss plain salah ("keemti samaan apne paas rakhiye")
+// trigger nahi. Claim-bound hedged ("CCTV hai ya nahi, team check
+// karegi") untouched. Customer ne security puchha ho aur claim
+// strip ho to honest team-check line, price clause bacha rehta hai.
+//
+// Pipeline: stripInventedFireSafety (round 90) ke bahar,
+// correctServicePrices ke andar wrap karo.
+export function stripInventedSecurity(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const kindRes: Record<string, RegExp[]> = {
+    cctv: [
+      /\b(?:cctv|cctv camera|security camera)\b(?![^.?!]{0,30}\b(?:nahi|nahin|not|no)\b)[^.?!]{0,35}\b(?:hai|available hai|laga hai|lage hain|milega)\b/iu,
+      /\bwe (?:have|keep) (?:a )?cctv(?: camera)?\b/iu,
+      /\bcctv(?: camera)? (?:is )?available\b/iu,
+    ],
+    nocctv: [
+      /\b(?:cctv|cctv camera|security camera)\b[^.?!]{0,35}\b(?:nahi hai|nahin hai|available nahi hai|laga nahi hai|lage nahi hain)\b/iu,
+      /\bno cctv(?: camera)?\b/iu,
+      /\bwe (?:do not|don't) (?:have|keep) (?:a )?cctv(?: camera)?\b/iu,
+    ],
+    guard: [
+      /\b(?:security guard|chowkidar|chaukidar)\b(?![^.?!]{0,30}\b(?:nahi|nahin|not|no)\b)[^.?!]{0,35}\b(?:hai|available hai|rehta hai|milega)\b/iu,
+      /\bwe (?:have|keep) (?:a )?security guard\b/iu,
+      /\bsecurity guard (?:is )?available\b/iu,
+    ],
+    noguard: [
+      /\b(?:security guard|chowkidar|chaukidar)\b[^.?!]{0,35}\b(?:nahi hai|nahin hai|available nahi hai|nahi rehta)\b/iu,
+      /\bno security guard\b/iu,
+      /\bwe (?:do not|don't) (?:have|keep) (?:a )?security guard\b/iu,
+    ],
+  };
+  const kindsOf = (text: string): string[] =>
+    Object.keys(kindRes).filter((k) => kindRes[k].some((re) => re.test(text)));
+  const isClaim = (text: string): boolean => kindsOf(text).length > 0;
+  if (!isClaim(replyText)) return replyText;
+  const hedged = (text: string): boolean =>
+    /\b(?:cctv|security guard|chowkidar|chaukidar)\b[^.?!]{0,60}\b(?:team|confirm|check|batayegi|bata degi)\b/iu.test(text)
+    || /\bteam\b[^.?!]{0,40}\b(?:check|confirm)\b[^.?!]{0,60}\b(?:cctv|security guard|chowkidar|chaukidar)\b/iu.test(text);
+  const factUnits = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|;\s*/u).map((t) => t.trim()).filter(Boolean);
+  const groundedFor = (claimText: string): boolean => {
+    const kinds = kindsOf(claimText);
+    return kinds.length > 0 && kinds.every((k) =>
+      factUnits.some((unit) => kindRes[k].some((re) => re.test(unit))));
+  };
+  const splitClauses = (sentence: string): string[] =>
+    sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\band\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+  const sentenceUngrounded = (sentence: string): boolean => {
+    if (!isClaim(sentence) || groundedFor(sentence) || hedged(sentence)) return false;
+    const subs = splitClauses(sentence).filter((c) => isClaim(c));
+    if (subs.length > 0) return subs.some((c) => !groundedFor(c));
+    return true;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const good = splitClauses(sentence).filter((c) =>
+      c.length > 3 && !sentenceUngrounded(c) && !isClaim(c));
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksSecurity = /\b(?:cctv|security guard|chowkidar|chaukidar|security)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega|kitna|kitni|kitne|padega|jayega|jayegi|pakka|jaldi|zaroori|bina|lagega|pehle|agle)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "About security arrangements here, the team will check and confirm for you."
+    : "Security ke intezaam ki sahi jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksSecurity && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
+// Round 92 (workspace draft, NOT live): facts silent hon to invented
+// product claim strip karo — "100% organic products use karte hain",
+// "chemical-free / ammonia-free hai", "natural/herbal/ayurvedic
+// products lagate hain", "cruelty-free / vegan products", "dermato-
+// logically tested / clinically proven / FDA approved", ulta
+// "chemical products use hote hain". Grounding kind-wise (organic
+// fact chemical-free claim ground nahi karti). Near-miss "natural
+// look milega" (result look, product claim nahi) trigger nahi.
+// Claim-bound hedged ("organic hai ya nahi, team check karegi")
+// untouched. Customer ne product puchha ho aur claim strip ho to
+// honest team-check line, price clause bacha rehta hai.
+//
+// Pipeline: stripInventedSecurity (round 91) ke bahar,
+// correctServicePrices ke andar wrap karo.
+export function stripInventedProductClaim(replyText: string, customerMessage: string, factTexts: string[] = []): string {
+  const prod = "(?:products?|cream|shampoo|oil|tel|treatment|facial|colour|color|dye|mehndi|henna|pack|serum|lotion)";
+  const kindRes: Record<string, RegExp[]> = {
+    organic: [
+      new RegExp(`\\borganic\\b[^.?!]{0,35}\\b(?:${prod}|use|istemal|lagate|lagaya|hai|hain)\\b`, "iu"),
+      new RegExp(`\\b${prod}\\b[^.?!]{0,25}\\borganic\\b`, "iu"),
+      /\b100\s*%\s*organic\b/iu,
+    ],
+    chemfree: [
+      /\b(?:chemical[-\s]?free|ammonia[-\s]?free|paraben[-\s]?free|sulphate[-\s]?free|sulfate[-\s]?free)\b/iu,
+      /\bbina chemical\b/iu,
+      /\bno chemicals?\b/iu,
+      /\bchemicals?\b[^.?!]{0,25}\b(?:nahi hai|nahin hai|nahi hote|nahi lagate|nahi use)\b/iu,
+    ],
+    chemuse: [
+      new RegExp(`\\bchemical\\s+${prod}\\b[^.?!]{0,30}\\b(?:use|istemal|lagate|hote|hota)\\b`, "iu"),
+      /\bchemicals?\b[^.?!]{0,25}\b(?:use hote|use hota|lagaye jate|lagate hain)\b/iu,
+    ],
+    natural: [
+      new RegExp(`\\b(?:natural|herbal|ayurvedic)\\b(?![^.?!]{0,15}\\b(?:look|finish|glow)\\b)[^.?!]{0,35}\\b(?:${prod}|use|istemal|lagate|lagaya)\\b`, "iu"),
+      new RegExp(`\\b${prod}\\b[^.?!]{0,25}\\b(?:natural|herbal|ayurvedic)\\b`, "iu"),
+    ],
+    cruelty: [
+      /\bcruelty[-\s]?free\b/iu,
+      new RegExp(`\\bvegan\\b[^.?!]{0,30}\\b(?:${prod}|use|istemal|lagate)\\b`, "iu"),
+      new RegExp(`\\b${prod}\\b[^.?!]{0,25}\\bvegan\\b`, "iu"),
+    ],
+    tested: [
+      /\b(?:dermatologically|clinically|lab)\s+(?:tested|proven)\b/iu,
+      /\b(?:fda|government|govt)\s+approved\b/iu,
+    ],
+  };
+  const kindsOf = (text: string): string[] =>
+    Object.keys(kindRes).filter((k) => kindRes[k].some((re) => re.test(text)));
+  const isClaim = (text: string): boolean => kindsOf(text).length > 0;
+  if (!isClaim(replyText)) return replyText;
+  const claimWords = "(?:organic|chemical|natural|herbal|ayurvedic|vegan|cruelty|ammonia|paraben|sulphate|sulfate|dermatologically|clinically|fda)";
+  const hedged = (text: string): boolean =>
+    new RegExp(`\\b${claimWords}\\b[^.?!]{0,60}\\b(?:team|confirm|check|batayegi|bata degi)\\b`, "iu").test(text)
+    || new RegExp(`\\bteam\\b[^.?!]{0,40}\\b(?:check|confirm)\\b[^.?!]{0,60}\\b${claimWords}\\b`, "iu").test(text);
+  const factUnits = factTexts.join(" ")
+    .split(/(?<=[.?!])\s+|;\s*/u).map((t) => t.trim()).filter(Boolean);
+  const groundedFor = (claimText: string): boolean => {
+    const kinds = kindsOf(claimText);
+    return kinds.length > 0 && kinds.every((k) =>
+      factUnits.some((unit) => kindRes[k].some((re) => re.test(unit))));
+  };
+  const splitClauses = (sentence: string): string[] =>
+    sentence.replace(/[.?!]+$/u, "")
+      .split(/\s*(?:,|;|—|–|\blekin\b|\bmagar\b|\bbut\b|\baur\b|\band\b)\s*/iu)
+      .map((t) => t.trim()).filter(Boolean);
+  const sentenceUngrounded = (sentence: string): boolean => {
+    if (!isClaim(sentence) || groundedFor(sentence) || hedged(sentence)) return false;
+    const subs = splitClauses(sentence).filter((c) => isClaim(c));
+    if (subs.length > 0) return subs.some((c) => !groundedFor(c));
+    return true;
+  };
+  const sentences = replyText.split(/(?<=[.?!])\s+/u).map((t) => t.trim()).filter(Boolean);
+  const kept: string[] = [];
+  let stripped = false;
+  for (const sentence of sentences) {
+    if (!sentenceUngrounded(sentence)) { kept.push(sentence); continue; }
+    stripped = true;
+    const good = splitClauses(sentence).filter((c) =>
+      c.length > 3 && !sentenceUngrounded(c) && !isClaim(c));
+    if (good.length > 0) kept.push(`${good.join(", ").replace(/,+$/u, "")}.`);
+  }
+  if (!stripped) return replyText;
+  let out = kept.join(" ").trim();
+  const asksProduct = /\b(?:organic|chemical|natural|herbal|ayurvedic|vegan|cruelty|ammonia|paraben|sulphate|sulfate|products?|cream|shampoo)\b/iu.test(customerMessage);
+  const english = !/\b(hai|hain|kya|bhai|milega|milegi|chahiye|aapko|hoga|sakta|sakti|sakte|karo|chalega|kitna|kitni|kitne|padega|jayega|jayegi|pakka|jaldi|zaroori|bina|lagega|pehle|agle)\b/iu.test(`${replyText} ${customerMessage}`);
+  const honest = english
+    ? "About the products used here, the team will check and confirm for you."
+    : "Products ki sahi jaankari ke liye team check karke confirm karegi.";
+  if (!out) return honest;
+  if (asksProduct && !/(team|check|confirm)/iu.test(out)) out += ` ${honest}`;
+  return out;
+}
+
 export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.parse>, input: AIOrchestratorInput, allowedSourceIds: Set<string>, factTexts: string[] = []) {
   const sourceChunkIds = response.sourceChunkIds.filter((id) => allowedSourceIds.has(id)).slice(0, 8);
   const asksPolicyQuestion = (/\?/.test(input.customerMessage) && /\b(charge|kaise|policy|lagega|refund|hoga kya|kar sakte|possible|milega|wapas|kya hoga|cancel)\b/iu.test(input.customerMessage)) || /\b(cancel|refund|reschedule)\b[^.?!]{0,25}\bpolicy\b|\bpolicy\b[^.?!]{0,25}\b(cancel|refund|reschedule)\b/iu.test(input.customerMessage);
@@ -7684,7 +7871,7 @@ export function toLegacyDecision(response: ReturnType<typeof aiResponseSchema.pa
   const modelEmpatheticPolicy = /(sorry|maaf|khed)/iu.test(response.replyText) && /(wapas|badal|exchange|warranty|estimate|approval|charge|refund|din ke andar|ghante pehle)/iu.test(response.replyText);
   const baseModelReply = estimateAsk && guaranteeRefusalPattern.test(response.replyText)
     ? estimateReply
-    : correctServicePrices(stripInventedFireSafety(stripInventedMedicalHelp(stripInventedChargingPoint(stripInventedLuggageStorage(stripInventedLostFound(stripInventedDressCode(stripInventedAccessibility(stripInventedHouseRules(stripInventedFacility(stripInventedFloorAccess(stripInventedParking(stripInventedQueueSystem(stripInventedBookingWindow(stripInventedAdvanceRule(stripInventedAppointmentRule(stripInventedLatePolicy(stripInventedOpenDays(stripInventedOccasionOffer(stripInventedPriorityBooking(stripInventedGroupBooking(stripInventedWaitTime(stripInventedReminder(stripInventedPriceValidity(stripInventedServiceArea(stripInventedRefreshment(stripInventedSupportHours(stripInventedReferral(stripInventedHygiene(stripInventedBrandClaim(stripInventedPriceMatch(stripInventedGiftCard(stripInventedOnlineConsult(stripInventedAudience(stripInventedStaffClaim(stripInventedPickupDrop(stripInventedInsurance(stripInventedMembership(stripInventedAmenity(stripInventedBranch(stripInventedChannel(stripInventedCancelReschedule(stripInventedEmi(stripInventedRefundExchange(stripInventedDeliveryTime(stripInventedTaxClaim(stripInventedPaymentMethod(stripInventedDiscount(stripInventedAgeThreshold(stripInventedWarranty(stripInventedUrgency(stripInventedCredentials(stripInventedSocialProof(stripInventedFreebie(stripInventedResultGuarantee(stripInventedAccompaniment(appendGstInvoiceLine(appendAgeLimitLine(appendStaffPreferenceLine(appendDocumentsLine(appendTrialLine(appendEmiLine(appendMinimumOrderLine(appendWarrantyLine(appendRefundExchangeLine(appendHomeServiceLine(appendDurationLine(appendWalkInLine(appendParkingLine(appendAddressLine(appendOpeningHoursLine(appendVariantPricesLine(appendKeepBookingAckLine(appendBudgetOptionLine(appendClarifyOptionsLine(appendPersonalNumberRefusalLine(appendReschedulePolicyLine(appendPromptRefusalLine(appendPaymentMethodLine(appendDiscountCapLine(appendRequestNoteLine(appendCancelPolicyLine(appendQuantityTotal(appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(verifyAdvanceBase(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(stripCitationIds(response.replyText), input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), factTexts);
+    : correctServicePrices(stripInventedProductClaim(stripInventedSecurity(stripInventedFireSafety(stripInventedMedicalHelp(stripInventedChargingPoint(stripInventedLuggageStorage(stripInventedLostFound(stripInventedDressCode(stripInventedAccessibility(stripInventedHouseRules(stripInventedFacility(stripInventedFloorAccess(stripInventedParking(stripInventedQueueSystem(stripInventedBookingWindow(stripInventedAdvanceRule(stripInventedAppointmentRule(stripInventedLatePolicy(stripInventedOpenDays(stripInventedOccasionOffer(stripInventedPriorityBooking(stripInventedGroupBooking(stripInventedWaitTime(stripInventedReminder(stripInventedPriceValidity(stripInventedServiceArea(stripInventedRefreshment(stripInventedSupportHours(stripInventedReferral(stripInventedHygiene(stripInventedBrandClaim(stripInventedPriceMatch(stripInventedGiftCard(stripInventedOnlineConsult(stripInventedAudience(stripInventedStaffClaim(stripInventedPickupDrop(stripInventedInsurance(stripInventedMembership(stripInventedAmenity(stripInventedBranch(stripInventedChannel(stripInventedCancelReschedule(stripInventedEmi(stripInventedRefundExchange(stripInventedDeliveryTime(stripInventedTaxClaim(stripInventedPaymentMethod(stripInventedDiscount(stripInventedAgeThreshold(stripInventedWarranty(stripInventedUrgency(stripInventedCredentials(stripInventedSocialProof(stripInventedFreebie(stripInventedResultGuarantee(stripInventedAccompaniment(appendGstInvoiceLine(appendAgeLimitLine(appendStaffPreferenceLine(appendDocumentsLine(appendTrialLine(appendEmiLine(appendMinimumOrderLine(appendWarrantyLine(appendRefundExchangeLine(appendHomeServiceLine(appendDurationLine(appendWalkInLine(appendParkingLine(appendAddressLine(appendOpeningHoursLine(appendVariantPricesLine(appendKeepBookingAckLine(appendBudgetOptionLine(appendClarifyOptionsLine(appendPersonalNumberRefusalLine(appendReschedulePolicyLine(appendPromptRefusalLine(appendPaymentMethodLine(appendDiscountCapLine(appendRequestNoteLine(appendCancelPolicyLine(appendQuantityTotal(appendCancelChargeAmount(normalizeDeliveryWording(appendAdvanceAmount(verifyAdvanceBase(appendPerPersonTotal(stripOptionsTotal(appendComponentTotal(stripInventedNoDiscount(stripEchoAndDuplicates(stripCitationIds(response.replyText), input.customerMessage), factTexts, expectedLanguage), input.customerMessage)), input.customerMessage, factTexts), input.customerMessage, input.recentMessages), input.customerMessage, input.recentMessages)), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), input.customerMessage, factTexts), factTexts);
   // Payment rescue: models sometimes claim "payment ki jankari nahi hai" even
   // when the facts state the payment methods. Answer with the fact sentence.
   const paymentAsk = /\b(payment|upi|paytm|gpay|phonepe|card se|cash)\b/iu.test(input.customerMessage);
